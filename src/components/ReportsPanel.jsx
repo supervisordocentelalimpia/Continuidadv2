@@ -15,16 +15,9 @@ import {
   getReportSite,
 } from "../utils/reportAssets";
 
-const REPORT_CONTEXT_KEY = "continuidad_report_context_v2";
+import { getReportFrequencyTheme } from "../utils/reportFrequencyPalette.js";
 
-const accentForFrequency = (frequency) => ({
-  "MARTES Y JUEVES": "#7C3AED",
-  "MIERCOLES Y VIERNES": "#F59E0B",
-  LUNES: "#16A34A",
-  SABATINO: "#2563EB",
-  INTENSIVO: "#8B5CF6",
-  "SEMI INTENSIVO": "#0891B2",
-}[frequency] || "#09458A");
+const REPORT_CONTEXT_KEY = "continuidad_report_context_v2";
 
 const openHtmlReport = (html) => {
   const reportWindow = window.open("", "_blank");
@@ -154,7 +147,7 @@ export default function ReportsPanel({ analysisData, actionPlans, onBack, onDown
       <main className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
         {frequencies.map((frequency) => {
           const report = reportFor(frequency);
-          const accent = accentForFrequency(frequency);
+          const { accent, light, dark } = getReportFrequencyTheme(frequency);
           const range = dateRanges[frequency] || {};
           const endValue = Object.prototype.hasOwnProperty.call(range, "end")
             ? range.end
@@ -173,7 +166,7 @@ export default function ReportsPanel({ analysisData, actionPlans, onBack, onDown
                     <h2 className="text-xl font-black text-slate-900 mt-1">{frequency}</h2>
                     <p className="text-xs text-slate-500 mt-1">{selectedSite.label}{reportContext.evaluatedPeriod ? ` · Período ${reportContext.evaluatedPeriod}` : ""}</p>
                   </div>
-                  <FileText className="h-7 w-7" style={{ color: accent }} />
+                  <FileText className="h-7 w-7" style={{ color: dark, backgroundColor: light, borderRadius: "0.375rem", padding: "0.25rem" }} />
                 </div>
 
                 <div className="grid grid-cols-3 gap-3 mt-5">
