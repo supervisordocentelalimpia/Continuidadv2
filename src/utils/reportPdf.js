@@ -323,7 +323,10 @@ const waitForDocumentImages = async (doc) => {
   }));
 };
 
-const renderHtmlPageToPng = async (pageElement, styleText, scale = 1.5) => {
+const PDF_SVG_NS = "http://www.w3.org/2000/svg";
+const PDF_XHTML_NS = "http://www.w3.org/1999/xhtml";
+
+export const buildReportPageImage = (pageElement, styleText) => {
   const cssPxPerMm = 96 / 25.4;
   const width = Math.round(210 * cssPxPerMm);
   const height = Math.round(297 * cssPxPerMm);
@@ -335,41 +338,51 @@ const renderHtmlPageToPng = async (pageElement, styleText, scale = 1.5) => {
   clone.style.minHeight = "297mm";
   clone.style.overflow = "hidden";
 
-  const xhtml = `
-    <div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;margin:0;padding:0;overflow:hidden;background:#fff;">
-      <style>
-        html,body{margin:0!important;padding:0!important;background:#fff!important;width:100%!important;height:100%!important;}
-        ${styleText}
-        .report-page{margin:0!important;box-shadow:none!important;width:210mm!important;height:297mm!important;min-height:297mm!important;overflow:hidden!important;}
-      </style>
-      ${clone.outerHTML}
-    </div>`;
+  const doc = pageElement.ownerDocument;
+  const svgRoot = doc.createElementNS(PDF_SVG_NS, "svg");
+  svgRoot.setAttribute("width", width);
+  svgRoot.setAttribute("height", height);
+  svgRoot.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const foreign = doc.createElementNS(PDF_SVG_NS, "foreignObject");
+  foreign.setAttribute("width", width);
+  foreign.setAttribute("height", height);
+  const box = doc.createElementNS(PDF_XHTML_NS, "div");
+  box.setAttribute("style", `width:${width}px;height:${height}px;margin:0;padding:0;overflow:hidden;background:#fff;`);
+  const style = doc.createElementNS(PDF_XHTML_NS, "style");
+  style.textContent = `
+    html,body{margin:0!important;padding:0!important;background:#fff!important;width:100%!important;height:100%!important;}
+    ${styleText}
+    .report-page{margin:0!important;box-shadow:none!important;width:210mm!important;height:297mm!important;min-height:297mm!important;overflow:hidden!important;}
+  `;
+  box.append(style, clone);
+  foreign.append(box);
+  svgRoot.append(foreign);
+  // XML closes empty HTML elements such as <img> and <br>. An encoded data
+  // URL keeps Chromium's canvas readable for SVG images with foreignObject.
+  const svg = new XMLSerializer().serializeToString(svgRoot);
+  const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  return { url, width, height };
+};
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject x="0" y="0" width="${width}" height="${height}">${xhtml}</foreignObject></svg>`;
-  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
+const renderHtmlPageToPng = async (pageElement, styleText, scale = 1.5) => {
+  const { url, width, height } = buildReportPageImage(pageElement, styleText);
+  const image = new Image();
+  await new Promise((resolve, reject) => {
+    image.onload = resolve;
+    image.onerror = () => reject(new Error("No se pudo rasterizar una página del reporte."));
+    image.src = url;
+  });
 
-  try {
-    const image = new Image();
-    await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = () => reject(new Error("No se pudo rasterizar una página del reporte."));
-      image.src = url;
-    });
-
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
-    const ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) throw new Error("No se pudo crear el lienzo para el PDF.");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.drawImage(image, 0, 0, width, height);
-    return canvas.toDataURL("image/png", 1);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) throw new Error("No se pudo crear el lienzo para el PDF.");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.drawImage(image, 0, 0, width, height);
+  return canvas.toDataURL("image/png", 1);
 };
 
 /**
