@@ -8,6 +8,8 @@ import {
   REPORT_CATEGORY_COLORS,
 } from "./reportData.js";
 
+import { getReportFrequencyTheme } from "./reportFrequencyPalette.js";
+
 const BRAND = Object.freeze({
   blueDark: "#09458A",
   blue: "#155EA8",
@@ -17,15 +19,6 @@ const BRAND = Object.freeze({
   red: "#E61C29",
   ink: "#17324D",
   muted: "#64748B",
-});
-
-const FREQUENCY_ACCENTS = Object.freeze({
-  "MARTES Y JUEVES": "#7C3AED",
-  "MIERCOLES Y VIERNES": "#F59E0B",
-  LUNES: "#16A34A",
-  SABATINO: "#2563EB",
-  INTENSIVO: "#8B5CF6",
-  "SEMI INTENSIVO": "#0891B2",
 });
 
 const escapeHtml = (value = "") =>
@@ -216,7 +209,7 @@ export const getFrequencyReportFilename = (frequency, extension = "html") =>
 export function buildFrequencyReportHtml(report, actionPlans = []) {
   if (!report) throw new Error("No se recibió información para generar el reporte.");
 
-  const accent = FREQUENCY_ACCENTS[report.frequency] || BRAND.blue;
+  const { accent, light, dark } = getReportFrequencyTheme(report.frequency);
   const previousPeriod = report.metadata?.previousPeriods?.join(" · ") || "Período anterior";
   const evaluatedPeriod = formatEvaluatedPeriod(report.metadata?.evaluatedPeriod);
   const site = getReportSite(report.metadata?.siteId);
@@ -250,7 +243,7 @@ export function buildFrequencyReportHtml(report, actionPlans = []) {
               <div class="header-kicker">INTERIM / STATUS REPORT</div>
               <div class="header-title">${escapeHtml(title)}</div>
             </div>
-            <div class="header-frequency" style="--accent:${accent}">${escapeHtml(report.frequency)} · ${escapeHtml(site.label)}</div>
+            <div class="header-frequency">${escapeHtml(report.frequency)} · ${escapeHtml(site.label)}</div>
           </header>`}
         ${body}
         ${cover ? "" : `<footer class="page-footer"><span>${pageNumber}</span></footer>`}
@@ -417,12 +410,12 @@ export function buildFrequencyReportHtml(report, actionPlans = []) {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>INTERIM / STATUS REPORT · ${escapeHtml(report.frequency)}</title>
 <style>
-  :root { --blue-dark:${BRAND.blueDark}; --blue:${BRAND.blue}; --pastel-dark:${BRAND.pastelDark}; --pastel:${BRAND.pastel}; --red-dark:${BRAND.redDark}; --red:${BRAND.red}; --ink:${BRAND.ink}; --muted:${BRAND.muted}; --accent:${accent}; }
+  :root { --blue-dark:${BRAND.blueDark}; --blue:${BRAND.blue}; --pastel-dark:${BRAND.pastelDark}; --pastel:${BRAND.pastel}; --red-dark:${BRAND.redDark}; --red:${BRAND.red}; --ink:${BRAND.ink}; --muted:${BRAND.muted}; --accent:${accent}; --frequency-light:${light}; --frequency-dark:${dark}; }
   *{box-sizing:border-box} html,body{margin:0;padding:0;background:#e8edf2;color:var(--ink);font-family:Inter,Arial,Helvetica,sans-serif} body{padding:24px 0}
   .report-page{position:relative;width:210mm;min-height:297mm;margin:0 auto 24px;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,42,.16);page-break-after:always;background:var(--pastel)}
   .content-page::before{content:"";position:absolute;inset:18mm 0 10mm;background-image:url('${PATTERN_PASTEL_DATA_URL}');background-size:cover;background-position:center;opacity:.72;z-index:0;pointer-events:none}
   .page-header{position:relative;z-index:3;height:21mm;padding:5mm 12mm;background:linear-gradient(180deg,var(--blue-dark),var(--blue-dark));display:flex;align-items:center;justify-content:space-between;color:white}
-  .header-kicker{font-size:8pt;letter-spacing:.18em;font-weight:700;opacity:.82}.header-title{font-size:15pt;font-weight:900;margin-top:1mm}.header-frequency{padding:2mm 4mm;border-radius:999px;background:var(--accent);font-size:8.5pt;font-weight:800;letter-spacing:.06em}
+  .header-kicker{font-size:8pt;letter-spacing:.18em;font-weight:700;opacity:.82}.header-title{font-size:15pt;font-weight:900;margin-top:1mm}.header-frequency{padding:2mm 4mm;border-radius:999px;background:var(--frequency-light);color:var(--frequency-dark);border-left:3px solid var(--accent);font-size:8.5pt;font-weight:800;letter-spacing:.06em}
   .page-body{position:relative;z-index:2;padding:10mm 12mm 17mm}.page-footer{position:absolute;z-index:4;left:0;right:0;bottom:0;height:10mm;background:linear-gradient(180deg,var(--red-dark),var(--red));display:flex;justify-content:flex-end;align-items:center;padding:0 12mm;color:#fff;font-size:9pt;font-weight:800}.page-footer span{min-width:10mm;text-align:right}
   .cover-page{background:linear-gradient(180deg,#155EA8 0%,#0D52A0 100%);color:#fff}.cover-pattern{position:absolute;inset:0 0 17mm;background-image:url('${PATTERN_BLUE_DATA_URL}');background-size:cover;background-position:center;opacity:.97}.cover-logo-wrap{position:absolute;top:22mm;left:14mm;width:35mm;height:35mm;display:flex;align-items:center;justify-content:center}.cover-logo{width:100%;height:100%;object-fit:contain}.cover-content{position:absolute;left:16mm;right:14mm;bottom:51mm;z-index:2}.cover-rule{width:25mm;height:2mm;margin-bottom:8mm;border-radius:999px}.cover-overline{font-size:30pt;font-weight:900;line-height:.95;letter-spacing:-.03em}.cover-report{font-size:42pt;font-weight:950;color:#fff;margin-top:2mm;line-height:.95}.cover-meta-grid{display:grid;grid-template-columns:.9fr 1fr 1.4fr;gap:7mm;margin-top:10mm;padding-top:7mm;border-top:1px solid rgba(255,255,255,.5)}.cover-meta-grid span{display:block;font-size:7pt;letter-spacing:.22em;opacity:.75}.cover-meta-grid strong{display:block;margin-top:2mm;font-size:11pt;line-height:1.2}.cover-meta-grid small{display:block;margin-top:1.5mm;font-size:6.5pt;line-height:1.25;opacity:.78}.cover-footer{position:absolute;left:0;right:0;bottom:0;height:17mm;background:linear-gradient(180deg,#F4EFEB,#FCF8F5);display:grid;grid-template-columns:1fr 1.6fr .45fr;align-items:center;padding:0 14mm;color:var(--blue-dark);font-weight:900;letter-spacing:.05em}.cover-footer-left{font-size:7.5pt}.cover-footer-range{text-align:center;font-size:8pt}.cover-footer-year{text-align:right;font-size:9pt}
   .intro-note{background:rgba(255,255,255,.91);border-left:4px solid var(--blue-dark);border-radius:10px;padding:5mm 6mm;line-height:1.55;font-size:9.6pt;box-shadow:0 3px 12px rgba(15,23,42,.05)}.compact-note{margin-bottom:7mm}

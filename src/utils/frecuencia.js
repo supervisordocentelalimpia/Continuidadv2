@@ -15,6 +15,7 @@
    - SABATINO
    - INTENSIVO
    - SEMI INTENSIVO
+   - OTHER COURSES (etiqueta explícita)
 
    IMPORTANTE:
 
@@ -43,6 +44,8 @@ export const FREQUENCIES = Object.freeze({
 
   SEMI_INTENSIVO:
     "SEMI INTENSIVO",
+
+  OTHER_COURSES: "Other Courses",
 
   NA: "N/A",
 });
@@ -552,12 +555,17 @@ export function classifyFrequencyText(
   });
 
 
+  // No confundir una etiqueta explícita con una frecuencia desconocida.
+  if (/(?:^|[\s_-])(?:OTHER[\s_-]+COURSES|OTROS[\s_-]+CURSOS)(?=$|[\s_,.-])/.test(normalized)) {
+    return buildResult(FREQUENCIES.OTHER_COURSES);
+  }
+
   /* =======================================================
      SEMI INTENSIVO POR ETIQUETA
      ======================================================= */
 
   if (
-    /\bSEMI\s*-?\s*INT(?:ENSIVO)?\b/.test(
+    /\bSEMI[\s_-]*INT(?:ENSIVO)?\b/.test(
       normalized
     ) ||
     /\bSEMIINT\b/.test(
@@ -936,6 +944,8 @@ export const FREQUENCY_ORDER =
 
     FREQUENCIES
       .SEMI_INTENSIVO,
+
+    FREQUENCIES.OTHER_COURSES,
 
     FREQUENCIES.NA,
   ]);

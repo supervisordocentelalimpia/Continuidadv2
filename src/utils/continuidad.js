@@ -1,3 +1,5 @@
+import { FREQUENCIES, normalizeFrequency } from "./frecuencia.js";
+
 // src/utils/continuidad.js
 
 /* =========================================================
@@ -405,6 +407,15 @@ export function normalizeFrequencyFamily(
 
   if (!normalized) {
     return "N/A";
+  }
+
+  // El clasificador distingue Semi Intensivo de Intensivo antes del fallback.
+  // Las dos variantes nuevas se normalizan también al preparar y comparar alumnos.
+  if (/SEMI|OTHER|OTROS/.test(normalized) || (/LUN|MON/.test(normalized) && /MIE|WED/.test(normalized))) {
+    const detected = normalizeFrequency(value);
+    if (detected === FREQUENCIES.SEMI_INTENSIVO || detected === FREQUENCIES.OTHER_COURSES) {
+      return detected;
+    }
   }
 
   if (

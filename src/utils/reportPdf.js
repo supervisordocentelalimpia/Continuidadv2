@@ -10,6 +10,8 @@ import {
   REPORT_CATEGORY_COLORS,
 } from "./reportData.js";
 
+import { getReportFrequencyTheme } from "./reportFrequencyPalette.js";
+
 const BLUE = "#09458A";
 const BLUE2 = "#155EA8";
 const PASTEL = "#FCF8F5";
@@ -18,15 +20,6 @@ const RED = "#E61C29";
 const RED_DARK = "#B41620";
 const INK = "#17324D";
 const MUTED = "#64748B";
-
-const FREQUENCY_ACCENTS = {
-  "MARTES Y JUEVES": "#7C3AED",
-  "MIERCOLES Y VIERNES": "#F59E0B",
-  LUNES: "#16A34A",
-  SABATINO: "#2563EB",
-  INTENSIVO: "#8B5CF6",
-  "SEMI INTENSIVO": "#0891B2",
-};
 
 const asText = (value) => String(value ?? "");
 
@@ -127,7 +120,7 @@ const buildStaticChartCanvas = (data = []) => {
 };
 
 export function buildFrequencyReportPdfDefinition(report, actionPlans = []) {
-  const accent = FREQUENCY_ACCENTS[report.frequency] || BLUE2;
+  const { accent, dark } = getReportFrequencyTheme(report.frequency);
   const previousPeriod = report.metadata?.previousPeriods?.join(" · ") || "Período anterior";
   const evaluatedPeriod = formatEvaluatedPeriod(report.metadata?.evaluatedPeriod);
   const site = getReportSite(report.metadata?.siteId);
@@ -222,7 +215,7 @@ export function buildFrequencyReportPdfDefinition(report, actionPlans = []) {
     { text: "", pageBreak: "after" },
 
     sectionTitle("ALUMNOS POR SECCIÓN"),
-    { columns: [kpi("Promedio por sección", report.totals.avgDensityRounded, "Estudiantes por salón/sección.", BLUE), kpi("Secciones activas", report.totals.activeSections, `Secciones detectadas en las listas de ${evaluatedPeriod}.`, accent)], columnGap: 10, margin: [0, 0, 0, 8] },
+    { columns: [kpi("Promedio por sección", report.totals.avgDensityRounded, "Estudiantes por salón/sección.", BLUE), kpi("Secciones activas", report.totals.activeSections, `Secciones detectadas en las listas de ${evaluatedPeriod}.`, dark)], columnGap: 10, margin: [0, 0, 0, 8] },
     smallTable(
       ["Curso", "Categoría", "Nivel", "Horario", "Teacher", "Salón", "Alumnos"],
       sectionRows.map((row) => [row.courseId, row.category, row.level, row.schedule, row.teacher, row.room, row.students]),
