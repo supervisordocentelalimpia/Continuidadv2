@@ -15,9 +15,9 @@ import {
 } from "./frecuencia.js";
 
 export const REPORT_CATEGORY_COLORS = Object.freeze({
-  Adultos: "#2563EB",
-  Niños: "#38BDF8",
-  Jóvenes: "#0F766E",
+  Adultos: "#B4232D",
+  Niños: "#C3434D",
+  Jóvenes: "#6D1625",
 });
 
 const pct = (num, den) => {
