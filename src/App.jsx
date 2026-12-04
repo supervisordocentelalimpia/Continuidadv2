@@ -1,20 +1,21 @@
 // src/App.jsx
 
 import React, {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-import * as XLSX from "xlsx";
-
-import pdfMake from "pdfmake/build/pdfmake";
-import pdfFonts from "pdfmake/build/vfs_fonts";
-
-import * as Docx from "docx";
-
 import { saveAs } from "file-saver";
+import { getExportDate, getExcelFileName, loadPdfMake } from "./utils/exportClients";
+import { buildDropoutFrequencyRows } from "./utils/continuityExportData";
+import {
+  CRM_STATUS, CRM_STATUSES, getCrmStatus, getCrmObservations,
+  getCrmMetrics, migrateCrmRecord, migrateCrmRecords, normalizeCrmStatus,
+} from "./utils/crm";
 
 import {
   BarChart,
@@ -72,6 +73,7 @@ import {
   normalizeCategory,
   normalizeLevel,
   normalizeScheduleBlock,
+  normalizeFrequencyFamily,
   CONTINUIDAD_RULES_VERSION,
 } from "./utils/continuidad";
 
@@ -80,8 +82,8 @@ import {
   FREQUENCY_ORDER,
 } from "./utils/frecuencia";
 
-import ReportsPanel from "./components/ReportsPanel";
-import ActionPlansPanel from "./components/ActionPlansPanel";
+const ReportsPanel = lazy(() => import("./components/ReportsPanel"));
+const ActionPlansPanel = lazy(() => import("./components/ActionPlansPanel"));
 
 import {
   loadActionPlans,
@@ -92,32 +94,14 @@ import {
   getAvailableReportFrequencies,
 } from "./utils/reportData";
 
-import {
-  buildFrequencyReportHtml,
-  getFrequencyReportFilename,
-} from "./utils/reportGenerator";
+const panelLoading = <div role="status" className="p-6 text-sm text-slate-600">Cargando panel…</div>;
 
-import {
-  buildExactFrequencyReportPdfDefinition,
-} from "./utils/reportPdf";
-
-
-/* =========================================================
-   PDFMAKE
-   ========================================================= */
-
-if (
-  pdfFonts?.pdfMake?.vfs
-) {
-  pdfMake.vfs =
-    pdfFonts.pdfMake.vfs;
-} else if (
-  pdfFonts?.vfs
-) {
-  pdfMake.vfs =
-    pdfFonts.vfs;
-}
-
+const CrmStatusOptions = ({ value }) => (
+  <>
+    {!CRM_STATUSES.includes(value) && <option value={value}>Revisar: {value}</option>}
+    {CRM_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+  </>
+);
 
 /* =========================================================
    CONSTANTES VISUALES
@@ -165,7 +149,7 @@ const HORARIO_COLORS = [
 
 const TABLE_VIEW_LABELS = {
   desercion:
-    "Deserciones / Fugas",
+    "Estudiantes por contactar y dar seguimiento",
 
   nuevosL01:
     "Ingresos Nivel 01",
@@ -192,7 +176,7 @@ const TABLE_VIEW_LABELS = {
 
 const EXPORT_SCOPE_LABELS = {
   combined:
-    "Indicadores + lista actual",
+    "Indicadores + lista de estudiantes",
 
   indicators:
     "Solo indicadores",
@@ -437,7 +421,7 @@ const buildSafeStats = (
 
   const currentLevel1List =
     asArray(
-      lists?.currentLevel1
+      lists?.newLevel1
     );
 
   const notPresentPreviousList =
@@ -447,7 +431,7 @@ const buildSafeStats = (
 
   const notPresentL02List =
     asArray(
-      lists?.notPresentPreviousLevel2Plus
+      lists?.externalLevel2Plus
     );
 
   const frequencyChangesList =
@@ -1886,7 +1870,7 @@ const loadCrmFromStorage = (
       typeof parsed ===
         "object"
     )
-      ? parsed
+      ? migrateCrmRecords(parsed)
       : {};
   } catch (error) {
     console.warn(
@@ -1904,7 +1888,7 @@ const saveCrmToStorage = (
   data
 ) => {
   if (!storageKey) {
-    return;
+    return false;
   }
 
   try {
@@ -1914,11 +1898,13 @@ const saveCrmToStorage = (
         data
       )
     );
+    return true;
   } catch (error) {
     console.warn(
       "No se pudo guardar CRM:",
       error
     );
+    return false;
   }
 };
 
@@ -1950,30 +1936,6 @@ const stringifyExportValue = (
   return String(
     value
   );
-};
-
-
-/*
-  Reduce riesgo de fórmulas accidentales al abrir Excel.
-*/
-
-const excelSafe = (
-  value
-) => {
-  const text =
-    stringifyExportValue(
-      value
-    );
-
-  if (
-    /^[=+\-@]/.test(
-      text
-    )
-  ) {
-    return `'${text}`;
-  }
-
-  return text;
 };
 
 
@@ -2138,6 +2100,9 @@ const DashboardContinuidad = () => {
     "combined"
   );
 
+  const [exportBusy, setExportBusy] = useState("");
+  const [exportMessage, setExportMessage] = useState("");
+
 
   /* =======================================================
      FILTROS
@@ -2203,13 +2168,13 @@ const DashboardContinuidad = () => {
   const currentLevel1List =
     asArray(
       analysisData?.lists
-        ?.currentLevel1
+        ?.newLevel1
     );
 
   const notPresentL02List =
     asArray(
       analysisData?.lists
-        ?.notPresentPreviousLevel2Plus
+        ?.externalLevel2Plus
     );
 
   const freqChangersList =
@@ -2621,139 +2586,52 @@ const DashboardContinuidad = () => {
      CRM
      ======================================================= */
 
-  const contactedCount =
-    dropouts.filter(
-      (student) => {
-        const crm =
-          crmData[
-            student.idNorm
-          ];
+  const {
+    contactedCount, reenrolledCount: rescuedCount, winBackRate, unknownCount,
+  } = useMemo(() => getCrmMetrics(dropouts, crmData), [dropouts, crmData]);
 
-        return (
-          crm?.status &&
-          crm.status !==
-            "Pendiente"
-        );
-      }
-    ).length;
+  const persistCrmRecord = (student, changes) => {
+    const studentKey = student.idNorm || normalizeStudentId(student.id);
+    const next = {
+      ...crmData,
+      [studentKey]: migrateCrmRecord({
+        ...crmData[studentKey], ...changes, updatedAt: new Date().toISOString(),
+      }),
+    };
+    setCrmData(next);
+    if (!saveCrmToStorage(analysisStorageKey, next)) {
+      setErrorMsg("El seguimiento se actualizó en esta sesión, pero el navegador no pudo guardarlo. Descarga el Excel antes de cerrar o recargar la página.");
+    }
+  };
 
+  const updateCrmStatus = (student, value) => {
+    const status = normalizeCrmStatus(value);
+    if (status) persistCrmRecord(student, { status });
+  };
 
-  const rescuedCount =
-    dropouts.filter(
-      (student) =>
-        crmData[
-          student.idNorm
-        ]?.status ===
-        "Rescatado"
-    ).length;
-
-
-  const winBackRate =
-    contactedCount > 0
-      ? Math.round(
-          (
-            rescuedCount /
-            contactedCount
-          ) *
-            100
-        )
-      : null;
-
-
-  const saveCrmData = (
-    event
-  ) => {
+  const saveCrmData = (event) => {
     event.preventDefault();
-
-    if (
-      !crmModal.student
-    ) {
+    if (!crmModal.student) return;
+    const formData = new FormData(event.target);
+    const status = normalizeCrmStatus(formData.get("status"));
+    if (!status) {
+      setErrorMsg("Selecciona un estado CRM de la lista para guardar el seguimiento.");
       return;
     }
-
-    const formData =
-      new FormData(
-        event.target
-      );
-
-    const studentKey =
-      crmModal
-        .student
-        .idNorm ||
-      normalizeStudentId(
-        crmModal
-          .student
-          .id
-      );
-
-
-    setCrmData(
-      (previous) => {
-        const next = {
-          ...previous,
-
-          [studentKey]: {
-            status:
-              formData.get(
-                "status"
-              ),
-
-            motive:
-              formData.get(
-                "motive"
-              ),
-
-            notes:
-              formData.get(
-                "notes"
-              ),
-
-            updatedAt:
-              new Date()
-                .toISOString(),
-          },
-        };
-
-        saveCrmToStorage(
-          analysisStorageKey,
-          next
-        );
-
-        return next;
-      }
-    );
-
-
-    setCrmModal({
-      isOpen:
-        false,
-
-      student:
-        null,
+    persistCrmRecord(crmModal.student, {
+      status, observations: String(formData.get("observations") ?? "").trim(),
     });
+    setCrmModal({ isOpen: false, student: null });
   };
 
-
-  const getCrmStatusColor = (
-    status
-  ) => {
-    switch (
-      status
-    ) {
-      case "Rescatado":
-        return "bg-emerald-100 text-emerald-800 border-emerald-200";
-
-      case "En Gestión":
-        return "bg-blue-100 text-blue-800 border-blue-200";
-
-      case "Pérdida Definitiva":
-        return "bg-red-100 text-red-800 border-red-200";
-
-      default:
-        return "bg-slate-100 text-slate-600 border-slate-200";
-    }
+  const getCrmStatusColor = (status) => {
+    if (status === CRM_STATUS.REENROLLED) return "bg-emerald-100 text-emerald-800 border-emerald-200";
+    if ([CRM_STATUS.NOT_CONTINUING, CRM_STATUS.NOT_INTERESTED].includes(status)) return "bg-red-100 text-red-800 border-red-200";
+    if (status === CRM_STATUS.INTENDS_TO_ENROLL) return "bg-teal-100 text-teal-800 border-teal-200";
+    if (status === CRM_STATUS.FOLLOW_UP) return "bg-blue-100 text-blue-800 border-blue-200";
+    if (status === CRM_STATUS.NO_REPLY) return "bg-amber-100 text-amber-800 border-amber-200";
+    return "bg-slate-100 text-slate-600 border-slate-200";
   };
-
 
   /* =======================================================
      FUENTE DE TABLA
@@ -3382,127 +3260,23 @@ const DashboardContinuidad = () => {
 
   const getListExportColumns = () => {
     const common = [
-      {
-        label:
-          "Estudiante",
-
-        value:
-          (student) =>
-            student.name,
-      },
-
-      {
-        label:
-          "Cédula",
-
-        value:
-          (student) =>
-            student.id,
-      },
-
-      {
-        label:
-          "Categoría",
-
-        value:
-          (student) =>
-            student.category,
-      },
-
-      {
-        label:
-          "Nivel",
-
-        value:
-          (student) =>
-            student.levelNorm,
-      },
+      { label: "Nombre completo", value: (student) => student.name },
+      { label: "Cédula", value: (student) => student.id },
+      { label: "Categoría", value: (student) => student.category },
+      { label: "Nivel", value: (student) => student.levelNorm },
     ];
 
-
-    if (
-      tableView ===
-      "desercion"
-    ) {
+    if (tableView === "desercion") {
       return [
-        {
-          label:
-            "Estatus CRM",
-
-          value:
-            (student) =>
-              crmData[
-                student.idNorm
-              ]?.status ||
-              "Pendiente",
-        },
-
         ...common,
-
-        {
-          label:
-            "Frecuencia",
-
-          value:
-            (student) =>
-              student.frequencyNorm,
-        },
-
-        {
-          label:
-            "Horario",
-
-          value:
-            (student) =>
-              student.scheduleBlock,
-        },
-
-        {
-          label:
-            "Email",
-
-          value:
-            (student) =>
-              student.email ||
-              "",
-        },
-
-        {
-          label:
-            "Teléfono",
-
-          value:
-            (student) =>
-              student.phone ||
-              "",
-        },
-
-        {
-          label:
-            "Motivo CRM",
-
-          value:
-            (student) =>
-              crmData[
-                student.idNorm
-              ]?.motive ||
-              "",
-        },
-
-        {
-          label:
-            "Notas CRM",
-
-          value:
-            (student) =>
-              crmData[
-                student.idNorm
-              ]?.notes ||
-              "",
-        },
+        { label: "Frecuencia", value: (student) => student.frequencyNorm },
+        { label: "Horario", value: (student) => student.scheduleBlock },
+        { label: "Email", value: (student) => student.email || "" },
+        { label: "Teléfono", value: (student) => student.phone || "" },
+        { label: "Estado CRM", value: (student) => getCrmStatus(crmData[student.idNorm]) },
+        { label: "Observaciones", value: (student) => getCrmObservations(crmData[student.idNorm]) },
       ];
     }
-
 
     if (
       tableView ===
@@ -3589,7 +3363,7 @@ const DashboardContinuidad = () => {
       return [
         {
           label:
-            "Estudiante",
+            "Nombre completo",
 
           value:
             (student) =>
@@ -3720,9 +3494,10 @@ const DashboardContinuidad = () => {
   };
 
 
+  const listColumns = getListExportColumns();
+
   const getListExportTable = () => {
-    const columns =
-      getListExportColumns();
+    const columns = listColumns;
 
     return {
       headers:
@@ -3753,13 +3528,13 @@ const DashboardContinuidad = () => {
 
   const getIndicatorRows = () => [
     [
-      "Total período anterior",
+      "Estudiantes inscritos período anterior",
       stats.oldTotal,
       "",
     ],
 
     [
-      "Total período nuevo",
+      "Estudiantes inscritos período nuevo",
       stats.newTotal,
       "",
     ],
@@ -3771,13 +3546,13 @@ const DashboardContinuidad = () => {
     ],
 
     [
-      "Total reinscritos",
+      "Estudiantes reinscritos",
       stats.reenrolled,
       `${Math.round(stats.reenrolledPct)}%`,
     ],
 
     [
-      "Total pérdida",
+      "Estudiantes perdidos",
       stats.lost,
       `${Math.round(stats.lostPct)}%`,
     ],
@@ -3821,7 +3596,7 @@ const DashboardContinuidad = () => {
     [
       "Ingresos Nivel 01",
       stats.currentLevel1,
-      "Todos los L01 del período nuevo",
+      "Ingresos L01 que no estaban en el período anterior",
     ],
 
     [
@@ -3918,22 +3693,8 @@ const DashboardContinuidad = () => {
 
 
   const getDropoutFrequencyRows = () =>
-    asArray(
-      analysisData
-        ?.analytics
-        ?.dropoutByFrequency
-    ).map(
-      (row) => [
-        row.frequency,
-
-        row.previous,
-
-        row.lost,
-
-        row.retained,
-
-        `${row.rate}%`,
-      ]
+    buildDropoutFrequencyRows(analysisData).map(([frequency, eligible, lost, retained, rate]) =>
+      [frequency, eligible, lost, retained, `${rate}%`]
     );
 
 
@@ -3972,326 +3733,52 @@ const DashboardContinuidad = () => {
      EXCEL
      ======================================================= */
 
-  const exportExcel = () => {
-    if (
-      !analysisData
-    ) {
-      return;
+  const exportExcel = async () => {
+    if (!analysisData || exportBusy) return;
+    setExportBusy("excel");
+    setErrorMsg("");
+    setExportMessage("");
+    try {
+      const { buildContinuityWorkbook } = await import("./utils/excelExport");
+      let context = {};
+      try {
+        context = JSON.parse(localStorage.getItem("continuidad_report_context_v2") || "{}");
+      } catch {
+        // El contexto del reporte es opcional; no impide exportar los datos.
+      }
+      const generatedAt = new Date();
+      const frequencies = exportScope === "list"
+        ? (selectedFrecuencia !== "All" ? [selectedFrecuencia] : [...new Set(filteredData.map((student) => student.frequencyNorm).filter(Boolean))])
+        : [...new Set([...(analysisData.oldStudents || []), ...(analysisData.newStudents || [])]
+          .map((student) => normalizeFrequencyFamily(student.frequencyBase || student.frequencyNorm || student.frequency || "")))];
+      frequencies.sort((left, right) => (FREQUENCY_ORDER.indexOf(left) < 0 ? Infinity : FREQUENCY_ORDER.indexOf(left))
+        - (FREQUENCY_ORDER.indexOf(right) < 0 ? Infinity : FREQUENCY_ORDER.indexOf(right)) || left.localeCompare(right, "es"));
+      const fileName = getExcelFileName(frequencies, generatedAt);
+      const workbook = await buildContinuityWorkbook({
+        indicatorRows: getIndicatorRows(),
+        dropoutLevelRows: getDropoutLevelRows(),
+        dropoutScheduleRows: getDropoutScheduleRows(),
+        dropoutFrequencyRows: getDropoutFrequencyRows(),
+        qualityRows: getQualityRows(),
+        list: {
+          ...getListExportTable(),
+          title: currentListTitle,
+          filterDescription: getFilterDescription(),
+        },
+        scope: exportScope,
+        generatedAt,
+        context: { ...context, frequency: frequencies.join(" · ") || "Sin frecuencia", fileName },
+      });
+      const buffer = await workbook.xlsx.writeBuffer();
+      saveAs(new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }), fileName);
+      setExportMessage("Excel generado con los indicadores y la selección solicitada.");
+    } catch (error) {
+      setErrorMsg(error?.message || "No se pudo generar el archivo Excel.");
+    } finally {
+      setExportBusy("");
     }
-
-    const workbook =
-      XLSX.utils.book_new();
-
-
-    if (
-      exportScope ===
-        "combined" ||
-      exportScope ===
-        "indicators"
-    ) {
-      const indicatorsAoA = [
-        [
-          "Indicador",
-          "Valor",
-          "Detalle",
-        ],
-
-        ...getIndicatorRows().map(
-          (row) =>
-            row.map(
-              excelSafe
-            )
-        ),
-      ];
-
-
-      const indicatorsSheet =
-        XLSX.utils
-          .aoa_to_sheet(
-            indicatorsAoA
-          );
-
-      indicatorsSheet[
-        "!cols"
-      ] = [
-        {
-          wch: 50,
-        },
-
-        {
-          wch: 18,
-        },
-
-        {
-          wch: 55,
-        },
-      ];
-
-
-      XLSX.utils
-        .book_append_sheet(
-          workbook,
-
-          indicatorsSheet,
-
-          "Indicadores"
-        );
-
-
-      const levelSheet =
-        XLSX.utils
-          .aoa_to_sheet([
-            [
-              "Nivel",
-              "Pérdidas",
-            ],
-
-            ...getDropoutLevelRows(),
-          ]);
-
-      levelSheet[
-        "!cols"
-      ] = [
-        {
-          wch: 16,
-        },
-
-        {
-          wch: 16,
-        },
-      ];
-
-
-      XLSX.utils
-        .book_append_sheet(
-          workbook,
-
-          levelSheet,
-
-          "Fuga por nivel"
-        );
-
-
-      const scheduleSheet =
-        XLSX.utils
-          .aoa_to_sheet([
-            [
-              "Horario",
-              "Debían continuar",
-              "Pérdidas",
-              "Reinscritos",
-              "Tasa de fuga",
-            ],
-
-            ...getDropoutScheduleRows(),
-          ]);
-
-      scheduleSheet[
-        "!cols"
-      ] = [
-        {
-          wch: 28,
-        },
-
-        {
-          wch: 20,
-        },
-
-        {
-          wch: 14,
-        },
-
-        {
-          wch: 14,
-        },
-
-        {
-          wch: 16,
-        },
-      ];
-
-
-      XLSX.utils
-        .book_append_sheet(
-          workbook,
-
-          scheduleSheet,
-
-          "Fuga por horario"
-        );
-
-
-      const frequencySheet =
-        XLSX.utils
-          .aoa_to_sheet([
-            [
-              "Frecuencia",
-              "Debían continuar",
-              "Pérdidas",
-              "Reinscritos",
-              "Tasa de fuga",
-            ],
-
-            ...getDropoutFrequencyRows(),
-          ]);
-
-      frequencySheet[
-        "!cols"
-      ] = [
-        {
-          wch: 28,
-        },
-
-        {
-          wch: 20,
-        },
-
-        {
-          wch: 14,
-        },
-
-        {
-          wch: 14,
-        },
-
-        {
-          wch: 16,
-        },
-      ];
-
-
-      XLSX.utils
-        .book_append_sheet(
-          workbook,
-
-          frequencySheet,
-
-          "Fuga por frecuencia"
-        );
-
-
-      const qualitySheet =
-        XLSX.utils
-          .aoa_to_sheet([
-            [
-              "Nº",
-              "Control de calidad",
-            ],
-
-            ...getQualityRows(),
-          ]);
-
-      qualitySheet[
-        "!cols"
-      ] = [
-        {
-          wch: 8,
-        },
-
-        {
-          wch: 100,
-        },
-      ];
-
-
-      XLSX.utils
-        .book_append_sheet(
-          workbook,
-
-          qualitySheet,
-
-          "Calidad de datos"
-        );
-    }
-
-
-    if (
-      exportScope ===
-        "combined" ||
-      exportScope ===
-        "list"
-    ) {
-      const {
-        headers,
-        rows,
-      } =
-        getListExportTable();
-
-
-      const listSheet =
-        XLSX.utils
-          .aoa_to_sheet([
-            [
-              "Lista",
-              currentListTitle,
-            ],
-
-            [
-              "Filtros",
-              getFilterDescription(),
-            ],
-
-            [
-              "Registros",
-              filteredData.length,
-            ],
-
-            [],
-
-            headers,
-
-            ...rows.map(
-              (row) =>
-                row.map(
-                  excelSafe
-                )
-            ),
-          ]);
-
-
-      listSheet[
-        "!cols"
-      ] =
-        headers.map(
-          (header) => ({
-            wch:
-              Math.max(
-                15,
-
-                Math.min(
-                  45,
-
-                  String(
-                    header
-                  ).length +
-                    8
-                )
-              ),
-          })
-        );
-
-
-      XLSX.utils
-        .book_append_sheet(
-          workbook,
-
-          listSheet,
-
-          "Lista actual"
-        );
-    }
-
-
-    XLSX.writeFile(
-      workbook,
-
-      `Continuidad_${new Date()
-        .toISOString()
-        .slice(
-          0,
-          10
-        )}.xlsx`
-    );
   };
 
 
@@ -4299,140 +3786,35 @@ const DashboardContinuidad = () => {
      IMPORTAR CRM DESDE EXCEL
      ======================================================= */
 
-  const importExcel = (
-    event
-  ) => {
-    const file =
-      event.target
-        .files?.[0];
-
-    if (!file) {
-      return;
-    }
-
-    const reader =
-      new FileReader();
-
-
-    reader.onload = (
-      readerEvent
-    ) => {
-      try {
-        const workbook =
-          XLSX.read(
-            readerEvent
-              .target
-              .result,
-            {
-              type:
-                "binary",
-            }
-          );
-
-
-        const firstSheet =
-          workbook
-            .SheetNames[0];
-
-
-        if (!firstSheet) {
-          throw new Error(
-            "El archivo no contiene hojas."
-          );
-        }
-
-
-        const worksheet =
-          workbook
-            .Sheets[
-              firstSheet
-            ];
-
-
-        const data =
-          XLSX.utils
-            .sheet_to_json(
-              worksheet
-            );
-
-
-        const nextCrm = {
-          ...crmData,
-        };
-
-
-        data.forEach(
-          (row) => {
-            if (
-              !row.Cedula ||
-              !row[
-                "Estatus CRM"
-              ]
-            ) {
-              return;
-            }
-
-            const key =
-              normalizeStudentId(
-                row.Cedula
-              );
-
-            if (!key) {
-              return;
-            }
-
-
-            nextCrm[key] = {
-              status:
-                row[
-                  "Estatus CRM"
-                ] ||
-                "Pendiente",
-
-              motive:
-                row.Motivo ||
-                "",
-
-              notes:
-                row.Notas ||
-                "",
-
-              updatedAt:
-                new Date()
-                  .toISOString(),
-            };
-          }
-        );
-
-
-        setCrmData(
-          nextCrm
-        );
-
-
-        saveCrmToStorage(
-          analysisStorageKey,
-          nextCrm
-        );
-
-
-        event.target.value =
-          "";
-      } catch (error) {
-        console.error(
-          error
-        );
-
-        setErrorMsg(
-          "No se pudo importar la base CRM."
-        );
+  const importExcel = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file || exportBusy) return;
+    setExportBusy("crm");
+    setErrorMsg("");
+    setExportMessage("");
+    try {
+      const { readCrmWorkbook } = await import("./utils/excelImport");
+      const result = readCrmWorkbook(await file.arrayBuffer(), {
+        existingRecords: crmData,
+      });
+      setCrmData(result.records);
+      const persisted = saveCrmToStorage(analysisStorageKey, result.records);
+      if (!persisted) {
+        setErrorMsg("El CRM se actualizó en esta sesión, pero el navegador no pudo guardarlo. Descarga el Excel antes de cerrar o recargar la página.");
       }
-    };
-
-
-    reader.readAsBinaryString(
-      file
-    );
+      const { imported, unchanged, skipped, invalid, duplicates } = result.counts;
+      setExportMessage(
+        `CRM: ${imported} fila(s) actualizada(s), ${unchanged} sin cambios, ` +
+        `${skipped} omitido(s), ${invalid} inválido(s) y ${duplicates} duplicado(s).` +
+        (result.issues.length ? ` ${result.issues.slice(0, 3).map((issue) => `Fila ${issue.row}: ${issue.message}`).join(" ")}` : "")
+      );
+    } catch (error) {
+      setErrorMsg(error?.message || "No se pudo importar la base CRM.");
+    } finally {
+      input.value = "";
+      setExportBusy("");
+    }
   };
 
 
@@ -4441,6 +3823,7 @@ const DashboardContinuidad = () => {
      ======================================================= */
 
   const docxCell = (
+    Docx,
     value,
     bold = false
   ) =>
@@ -4466,6 +3849,7 @@ const DashboardContinuidad = () => {
 
 
   const buildDocxTable = (
+    Docx,
     headers,
     rows
   ) =>
@@ -4476,6 +3860,7 @@ const DashboardContinuidad = () => {
             headers.map(
               (header) =>
                 docxCell(
+                  Docx,
                   header,
                   true
                 )
@@ -4489,6 +3874,7 @@ const DashboardContinuidad = () => {
                 row.map(
                   (value) =>
                     docxCell(
+                      Docx,
                       value
                     )
                 ),
@@ -4509,298 +3895,307 @@ const DashboardContinuidad = () => {
   const generateWordReport =
     async () => {
       if (
-        !analysisData
+        !analysisData || exportBusy
       ) {
         return;
       }
 
-      const children = [
-        new Docx.Paragraph({
-          children: [
-            new Docx.TextRun({
-              text:
-                "DASHBOARD DE CONTINUIDAD",
-
-              bold:
-                true,
-
-              size:
-                34,
-            }),
-          ],
-
-          alignment:
-            Docx
-              .AlignmentType
-              .CENTER,
-        }),
-
-        new Docx.Paragraph({
-          children: [
-            new Docx.TextRun({
-              text:
-                `Fecha: ${new Date().toLocaleDateString()}`,
-            }),
-          ],
-
-          alignment:
-            Docx
-              .AlignmentType
-              .CENTER,
-        }),
-
-        new Docx.Paragraph({
-          children: [
-            new Docx.TextRun({
-              text:
-                `Reglas: ${CONTINUIDAD_RULES_VERSION}`,
-            }),
-          ],
-
-          alignment:
-            Docx
-              .AlignmentType
-              .CENTER,
-        }),
-
-        new Docx.Paragraph({
-          text: "",
-        }),
-      ];
-
-
-      if (
-        exportScope ===
-          "combined" ||
-        exportScope ===
-          "indicators"
-      ) {
-        children.push(
+      setExportBusy("word");
+      setErrorMsg("");
+      setExportMessage("");
+      try {
+        const Docx = await import("docx");
+        const children = [
           new Docx.Paragraph({
             children: [
               new Docx.TextRun({
                 text:
-                  "Indicadores de Gestión",
+                  "DASHBOARD DE CONTINUIDAD",
 
                 bold:
                   true,
 
                 size:
-                  26,
+                  34,
               }),
             ],
-          })
-        );
 
+            alignment:
+              Docx
+                .AlignmentType
+                .CENTER,
+          }),
 
-        children.push(
-          buildDocxTable(
-            [
-              "Indicador",
-              "Valor",
-              "Detalle",
+          new Docx.Paragraph({
+            children: [
+              new Docx.TextRun({
+                text:
+                  `Fecha: ${new Date().toLocaleDateString()}`,
+              }),
             ],
 
-            getIndicatorRows()
-          )
-        );
+            alignment:
+              Docx
+                .AlignmentType
+                .CENTER,
+          }),
 
+          new Docx.Paragraph({
+            children: [
+              new Docx.TextRun({
+                text:
+                  `Reglas: ${CONTINUIDAD_RULES_VERSION}`,
+              }),
+            ],
 
-        children.push(
+            alignment:
+              Docx
+                .AlignmentType
+                .CENTER,
+          }),
+
           new Docx.Paragraph({
             text: "",
-          })
-        );
+          }),
+        ];
 
 
-        children.push(
-          new Docx.Paragraph({
-            children: [
-              new Docx.TextRun({
-                text:
-                  "Fuga por Horario",
+        if (
+          exportScope ===
+            "combined" ||
+          exportScope ===
+            "indicators"
+        ) {
+          children.push(
+            new Docx.Paragraph({
+              children: [
+                new Docx.TextRun({
+                  text:
+                    "Indicadores de Gestión",
 
-                bold:
-                  true,
+                  bold:
+                    true,
 
-                size:
-                  24,
-              }),
-            ],
-          })
-        );
-
-
-        children.push(
-          buildDocxTable(
-            [
-              "Horario",
-              "Debían continuar",
-              "Pérdidas",
-              "Reinscritos",
-              "Tasa",
-            ],
-
-            getDropoutScheduleRows()
-          )
-        );
-
-
-        children.push(
-          new Docx.Paragraph({
-            text: "",
-          })
-        );
-
-
-        children.push(
-          new Docx.Paragraph({
-            children: [
-              new Docx.TextRun({
-                text:
-                  "Fuga por Frecuencia",
-
-                bold:
-                  true,
-
-                size:
-                  24,
-              }),
-            ],
-          })
-        );
-
-
-        children.push(
-          buildDocxTable(
-            [
-              "Frecuencia",
-              "Debían continuar",
-              "Pérdidas",
-              "Reinscritos",
-              "Tasa",
-            ],
-
-            getDropoutFrequencyRows()
-          )
-        );
-      }
-
-
-      if (
-        exportScope ===
-          "combined" ||
-        exportScope ===
-          "list"
-      ) {
-        const {
-          headers,
-          rows,
-        } =
-          getListExportTable();
-
-
-        children.push(
-          new Docx.Paragraph({
-            text: "",
-          })
-        );
-
-
-        children.push(
-          new Docx.Paragraph({
-            children: [
-              new Docx.TextRun({
-                text:
-                  currentListTitle,
-
-                bold:
-                  true,
-
-                size:
-                  26,
-              }),
-            ],
-
-            pageBreakBefore:
-              exportScope ===
-              "combined",
-          })
-        );
-
-
-        children.push(
-          new Docx.Paragraph({
-            children: [
-              new Docx.TextRun({
-                text:
-                  `Filtros: ${getFilterDescription()}`,
-              }),
-            ],
-          })
-        );
-
-
-        children.push(
-          new Docx.Paragraph({
-            children: [
-              new Docx.TextRun({
-                text:
-                  `Registros: ${filteredData.length}`,
-              }),
-            ],
-          })
-        );
-
-
-        children.push(
-          buildDocxTable(
-            headers,
-            rows
-          )
-        );
-      }
-
-
-      const document =
-        new Docx.Document({
-          sections: [
-            {
-              properties: {
-                page: {
-                  size: {
-                    orientation:
-                      Docx
-                        .PageOrientation
-                        .LANDSCAPE,
-                  },
-                },
-              },
-
-              children,
-            },
-          ],
-        });
-
-
-      const blob =
-        await Docx
-          .Packer
-          .toBlob(
-            document
+                  size:
+                    26,
+                }),
+              ],
+            })
           );
 
 
-      saveAs(
-        blob,
+          children.push(
+            buildDocxTable(
+              Docx,
+              [
+                "Indicador",
+                "Valor",
+                "Detalle",
+              ],
 
-        `Continuidad_${new Date()
-          .toISOString()
-          .slice(
-            0,
-            10
-          )}.docx`
-      );
+              getIndicatorRows()
+            )
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              text: "",
+            })
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              children: [
+                new Docx.TextRun({
+                  text:
+                    "Fuga por Horario",
+
+                  bold:
+                    true,
+
+                  size:
+                    24,
+                }),
+              ],
+            })
+          );
+
+
+          children.push(
+            buildDocxTable(
+              Docx,
+              [
+                "Horario",
+                "Debían continuar",
+                "Pérdidas",
+                "Reinscritos",
+                "Tasa",
+              ],
+
+              getDropoutScheduleRows()
+            )
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              text: "",
+            })
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              children: [
+                new Docx.TextRun({
+                  text:
+                    "Fuga por Frecuencia",
+
+                  bold:
+                    true,
+
+                  size:
+                    24,
+                }),
+              ],
+            })
+          );
+
+
+          children.push(
+            buildDocxTable(
+              Docx,
+              [
+                "Frecuencia",
+                "Debían continuar",
+                "Pérdidas",
+                "Reinscritos",
+                "Tasa",
+              ],
+
+              getDropoutFrequencyRows()
+            )
+          );
+        }
+
+
+        if (
+          exportScope ===
+            "combined" ||
+          exportScope ===
+            "list"
+        ) {
+          const {
+            headers,
+            rows,
+          } =
+            getListExportTable();
+
+
+          children.push(
+            new Docx.Paragraph({
+              text: "",
+            })
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              children: [
+                new Docx.TextRun({
+                  text:
+                    currentListTitle,
+
+                  bold:
+                    true,
+
+                  size:
+                    26,
+                }),
+              ],
+
+              pageBreakBefore:
+                exportScope ===
+                "combined",
+            })
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              children: [
+                new Docx.TextRun({
+                  text:
+                    `Filtros: ${getFilterDescription()}`,
+                }),
+              ],
+            })
+          );
+
+
+          children.push(
+            new Docx.Paragraph({
+              children: [
+                new Docx.TextRun({
+                  text:
+                    `Registros: ${filteredData.length}`,
+                }),
+              ],
+            })
+          );
+
+
+          children.push(
+            buildDocxTable(
+              Docx,
+              headers,
+              rows
+            )
+          );
+        }
+
+
+        const document =
+          new Docx.Document({
+            sections: [
+              {
+                properties: {
+                  page: {
+                    size: {
+                      orientation:
+                        Docx
+                          .PageOrientation
+                          .LANDSCAPE,
+                    },
+                  },
+                },
+
+                children,
+              },
+            ],
+          });
+
+
+        const blob =
+          await Docx
+            .Packer
+            .toBlob(
+              document
+            );
+
+
+        saveAs(
+          blob,
+
+          `Continuidad_${getExportDate()}.docx`
+        );
+      } catch (error) {
+        setErrorMsg(error?.message || "No se pudo generar el documento Word.");
+      } finally {
+        setExportBusy("");
+      }
     };
 
 
@@ -4865,298 +4260,303 @@ const DashboardContinuidad = () => {
   });
 
 
-  const generatePDFReport = () => {
+  const generatePDFReport = async () => {
     if (
-      !analysisData
+      !analysisData || exportBusy
     ) {
       return;
     }
 
 
-    const content = [
-      {
-        text:
-          "DASHBOARD DE CONTINUIDAD",
+    setExportBusy("pdf");
+    setErrorMsg("");
+    setExportMessage("");
+    try {
+      const pdfMake = await loadPdfMake();
+      const content = [
+        {
+          text:
+            "DASHBOARD DE CONTINUIDAD",
+
+          fontSize:
+            20,
+
+          bold:
+            true,
+
+          alignment:
+            "center",
+        },
+
+        {
+          text:
+            `Fecha: ${new Date().toLocaleDateString()} · Reglas: ${CONTINUIDAD_RULES_VERSION}`,
 
-        fontSize:
-          20,
-
-        bold:
-          true,
-
-        alignment:
-          "center",
-      },
-
-      {
-        text:
-          `Fecha: ${new Date().toLocaleDateString()} · Reglas: ${CONTINUIDAD_RULES_VERSION}`,
-
-        fontSize:
-          8,
-
-        color:
-          "#64748b",
-
-        alignment:
-          "center",
-
-        margin: [
-          0,
-          5,
-          0,
-          15,
-        ],
-      },
-    ];
-
-
-    if (
-      exportScope ===
-        "combined" ||
-      exportScope ===
-        "indicators"
-    ) {
-      content.push({
-        text:
-          "Indicadores de Gestión",
-
-        fontSize:
-          14,
-
-        bold:
-          true,
-
-        margin: [
-          0,
-          5,
-          0,
-          5,
-        ],
-      });
-
-
-      content.push(
-        pdfTable(
-          [
-            "Indicador",
-            "Valor",
-            "Detalle",
-          ],
-
-          getIndicatorRows(),
-
-          8
-        )
-      );
-
-
-      content.push({
-        text:
-          "Fuga por Nivel",
-
-        fontSize:
-          13,
-
-        bold:
-          true,
-
-        margin: [
-          0,
-          10,
-          0,
-          5,
-        ],
-      });
-
-
-      content.push(
-        pdfTable(
-          [
-            "Nivel",
-            "Pérdidas",
-          ],
-
-          getDropoutLevelRows(),
-
-          8
-        )
-      );
-
-
-      content.push({
-        text:
-          "Fuga por Horario",
-
-        fontSize:
-          13,
-
-        bold:
-          true,
-
-        margin: [
-          0,
-          10,
-          0,
-          5,
-        ],
-      });
-
-
-      content.push(
-        pdfTable(
-          [
-            "Horario",
-            "Debían continuar",
-            "Pérdidas",
-            "Reinscritos",
-            "Tasa",
-          ],
-
-          getDropoutScheduleRows(),
-
-          7
-        )
-      );
-
-
-      content.push({
-        text:
-          "Fuga por Frecuencia",
-
-        fontSize:
-          13,
-
-        bold:
-          true,
-
-        margin: [
-          0,
-          10,
-          0,
-          5,
-        ],
-      });
-
-
-      content.push(
-        pdfTable(
-          [
-            "Frecuencia",
-            "Debían continuar",
-            "Pérdidas",
-            "Reinscritos",
-            "Tasa",
-          ],
-
-          getDropoutFrequencyRows(),
-
-          7
-        )
-      );
-    }
-
-
-    if (
-      exportScope ===
-        "combined" ||
-      exportScope ===
-        "list"
-    ) {
-      const {
-        headers,
-        rows,
-      } =
-        getListExportTable();
-
-
-      content.push({
-        text:
-          currentListTitle,
-
-        fontSize:
-          14,
-
-        bold:
-          true,
-
-        pageBreak:
-          exportScope ===
-          "combined"
-            ? "before"
-            : undefined,
-
-        margin: [
-          0,
-          5,
-          0,
-          5,
-        ],
-      });
-
-
-      content.push({
-        text:
-          `Filtros: ${getFilterDescription()} · Registros: ${filteredData.length}`,
-
-        fontSize:
-          8,
-
-        color:
-          "#64748b",
-
-        margin: [
-          0,
-          0,
-          0,
-          8,
-        ],
-      });
-
-
-      content.push(
-        pdfTable(
-          headers,
-          rows,
-          headers.length >
-          8
-            ? 5.5
-            : 6.5
-        )
-      );
-    }
-
-
-    pdfMake
-      .createPdf({
-        pageSize:
-          "A4",
-
-        pageOrientation:
-          "landscape",
-
-        pageMargins: [
-          25,
-          35,
-          25,
-          35,
-        ],
-
-        content,
-
-        defaultStyle: {
           fontSize:
             8,
-        },
-      })
-      .download(
-        `Continuidad_${new Date()
-          .toISOString()
-          .slice(
+
+          color:
+            "#64748b",
+
+          alignment:
+            "center",
+
+          margin: [
             0,
-            10
-          )}.pdf`
-      );
+            5,
+            0,
+            15,
+          ],
+        },
+      ];
+
+
+      if (
+        exportScope ===
+          "combined" ||
+        exportScope ===
+          "indicators"
+      ) {
+        content.push({
+          text:
+            "Indicadores de Gestión",
+
+          fontSize:
+            14,
+
+          bold:
+            true,
+
+          margin: [
+            0,
+            5,
+            0,
+            5,
+          ],
+        });
+
+
+        content.push(
+          pdfTable(
+            [
+              "Indicador",
+              "Valor",
+              "Detalle",
+            ],
+
+            getIndicatorRows(),
+
+            8
+          )
+        );
+
+
+        content.push({
+          text:
+            "Fuga por Nivel",
+
+          fontSize:
+            13,
+
+          bold:
+            true,
+
+          margin: [
+            0,
+            10,
+            0,
+            5,
+          ],
+        });
+
+
+        content.push(
+          pdfTable(
+            [
+              "Nivel",
+              "Pérdidas",
+            ],
+
+            getDropoutLevelRows(),
+
+            8
+          )
+        );
+
+
+        content.push({
+          text:
+            "Fuga por Horario",
+
+          fontSize:
+            13,
+
+          bold:
+            true,
+
+          margin: [
+            0,
+            10,
+            0,
+            5,
+          ],
+        });
+
+
+        content.push(
+          pdfTable(
+            [
+              "Horario",
+              "Debían continuar",
+              "Pérdidas",
+              "Reinscritos",
+              "Tasa",
+            ],
+
+            getDropoutScheduleRows(),
+
+            7
+          )
+        );
+
+
+        content.push({
+          text:
+            "Fuga por Frecuencia",
+
+          fontSize:
+            13,
+
+          bold:
+            true,
+
+          margin: [
+            0,
+            10,
+            0,
+            5,
+          ],
+        });
+
+
+        content.push(
+          pdfTable(
+            [
+              "Frecuencia",
+              "Debían continuar",
+              "Pérdidas",
+              "Reinscritos",
+              "Tasa",
+            ],
+
+            getDropoutFrequencyRows(),
+
+            7
+          )
+        );
+      }
+
+
+      if (
+        exportScope ===
+          "combined" ||
+        exportScope ===
+          "list"
+      ) {
+        const {
+          headers,
+          rows,
+        } =
+          getListExportTable();
+
+
+        content.push({
+          text:
+            currentListTitle,
+
+          fontSize:
+            14,
+
+          bold:
+            true,
+
+          pageBreak:
+            exportScope ===
+            "combined"
+              ? "before"
+              : undefined,
+
+          margin: [
+            0,
+            5,
+            0,
+            5,
+          ],
+        });
+
+
+        content.push({
+          text:
+            `Filtros: ${getFilterDescription()} · Registros: ${filteredData.length}`,
+
+          fontSize:
+            8,
+
+          color:
+            "#64748b",
+
+          margin: [
+            0,
+            0,
+            0,
+            8,
+          ],
+        });
+
+
+        content.push(
+          pdfTable(
+            headers,
+            rows,
+            headers.length >
+            8
+              ? 5.5
+              : 6.5
+          )
+        );
+      }
+
+
+      await pdfMake
+        .createPdf({
+          pageSize:
+            "A4",
+
+          pageOrientation:
+            "landscape",
+
+          pageMargins: [
+            25,
+            35,
+            25,
+            35,
+          ],
+
+          content,
+
+          defaultStyle: {
+            fontSize:
+              8,
+          },
+        })
+        .download(
+          `Continuidad_${getExportDate()}.pdf`
+        );
+    } catch (error) {
+      setErrorMsg(error?.message || "No se pudo generar el PDF.");
+    } finally {
+      setExportBusy("");
+    }
   };
 
 
@@ -5469,14 +4869,19 @@ const DashboardContinuidad = () => {
     report,
     plans = []
   ) => {
+    const { buildFrequencyReportHtml, getFrequencyReportFilename } = await import("./utils/reportGenerator");
     try {
+      const [{ buildExactFrequencyReportPdfDefinition }, pdfMake] = await Promise.all([
+        import("./utils/reportPdf"),
+        loadPdfMake(),
+      ]);
       const definition =
         await buildExactFrequencyReportPdfDefinition(
           report,
           plans
         );
 
-      pdfMake
+      await pdfMake
         .createPdf(
           definition
         )
@@ -5497,7 +4902,9 @@ const DashboardContinuidad = () => {
         `<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),250));<\/script></body>`
       );
       const reportWindow = window.open("", "_blank");
-      if (!reportWindow) throw error;
+      if (!reportWindow) {
+        throw new Error("No se pudo descargar el PDF ni abrir la impresión. Permite ventanas emergentes o usa Ver HTML e Imprimir.", { cause: error });
+      }
       reportWindow.document.open();
       reportWindow.document.write(html);
       reportWindow.document.close();
@@ -5515,6 +4922,7 @@ const DashboardContinuidad = () => {
     analysisData
   ) {
     return (
+      <Suspense fallback={panelLoading}>
       <ReportsPanel
         analysisData={analysisData}
         actionPlans={actionPlans}
@@ -5525,6 +4933,7 @@ const DashboardContinuidad = () => {
         }
         onDownloadPdf={downloadFrequencyPdf}
       />
+      </Suspense>
     );
   }
 
@@ -5534,6 +4943,7 @@ const DashboardContinuidad = () => {
     "actions"
   ) {
     return (
+      <Suspense fallback={panelLoading}>
       <ActionPlansPanel
         plans={actionPlans}
         onChange={setActionPlans}
@@ -5552,6 +4962,7 @@ const DashboardContinuidad = () => {
             : []
         }
       />
+      </Suspense>
     );
   }
 
@@ -5613,7 +5024,7 @@ const DashboardContinuidad = () => {
 
         {errorMsg && (
 
-          <div className="mb-4 p-4 rounded-lg border border-red-200 bg-red-50 text-red-700 text-sm">
+          <div role="alert" className="mb-4 p-4 rounded-lg border border-red-200 bg-red-50 text-red-700 text-sm">
 
             <strong>
               Error:
@@ -5682,6 +5093,7 @@ const DashboardContinuidad = () => {
             <input
               type="file"
               accept="application/pdf"
+              aria-label="PDFs del período anterior"
               multiple
               onChange={(event) => {
 
@@ -5806,6 +5218,7 @@ const DashboardContinuidad = () => {
             <input
               type="file"
               accept="application/pdf"
+              aria-label="PDFs del período nuevo"
               multiple
               onChange={(event) => {
 
@@ -6104,6 +5517,8 @@ const DashboardContinuidad = () => {
             <input
               type="file"
               accept=".xlsx,.xls"
+              aria-label="Importar archivo CRM"
+              disabled={Boolean(exportBusy)}
               ref={
                 fileInputRef
               }
@@ -6116,6 +5531,7 @@ const DashboardContinuidad = () => {
 
             <button
               type="button"
+              disabled={Boolean(exportBusy)}
               onClick={() =>
                 fileInputRef
                   .current
@@ -6126,7 +5542,7 @@ const DashboardContinuidad = () => {
 
               <FileUp className="h-4 w-4" />
 
-              Importar CRM
+              {exportBusy === "crm" ? "Importando…" : "Importar CRM"}
 
             </button>
 
@@ -6136,6 +5552,8 @@ const DashboardContinuidad = () => {
               <Download className="h-4 w-4 text-slate-400" />
 
               <select
+                aria-label="Contenido de la exportación"
+                disabled={Boolean(exportBusy)}
                 value={
                   exportScope
                 }
@@ -6151,7 +5569,7 @@ const DashboardContinuidad = () => {
 
                 <option value="combined">
 
-                  Indicadores + lista actual
+                  Indicadores + lista de estudiantes
 
                 </option>
 
@@ -6174,6 +5592,7 @@ const DashboardContinuidad = () => {
 
             <button
               type="button"
+              disabled={Boolean(exportBusy)}
               onClick={
                 exportExcel
               }
@@ -6182,13 +5601,14 @@ const DashboardContinuidad = () => {
 
               <Save className="h-4 w-4" />
 
-              Excel
+              {exportBusy === "excel" ? "Generando Excel…" : "Excel"}
 
             </button>
 
 
             <button
               type="button"
+              disabled={Boolean(exportBusy)}
               onClick={
                 generateWordReport
               }
@@ -6197,13 +5617,14 @@ const DashboardContinuidad = () => {
 
               <File className="h-4 w-4" />
 
-              Word
+              {exportBusy === "word" ? "Generando Word…" : "Word"}
 
             </button>
 
 
             <button
               type="button"
+              disabled={Boolean(exportBusy)}
               onClick={
                 generatePDFReport
               }
@@ -6212,7 +5633,7 @@ const DashboardContinuidad = () => {
 
               <FileText className="h-4 w-4" />
 
-              PDF
+              {exportBusy === "pdf" ? "Generando PDF…" : "PDF"}
 
             </button>
 
@@ -6265,12 +5686,18 @@ const DashboardContinuidad = () => {
 
       {errorMsg && (
 
-        <div className="mb-5 p-4 rounded-xl border border-red-200 bg-red-50 text-red-700 text-sm">
+        <div role="alert" className="mb-5 p-4 rounded-xl border border-red-200 bg-red-50 text-red-700 text-sm">
 
           {errorMsg}
 
         </div>
 
+      )}
+
+      {exportMessage && (
+        <div role="status" className="mb-5 p-4 rounded-xl border border-blue-200 bg-blue-50 text-[#09458A] text-sm">
+          {exportMessage}
+        </div>
       )}
 
 
@@ -6655,7 +6082,7 @@ const DashboardContinuidad = () => {
 
             <p className="text-sm font-semibold text-slate-500">
 
-              Tasa Éxito Rescate
+              Reinscripción registrada en CRM
 
             </p>
 
@@ -6679,9 +6106,11 @@ const DashboardContinuidad = () => {
               {contactedCount ===
               0
                 ? "Sin contactos registrados"
-                : `${rescuedCount} de ${contactedCount} contactados`}
+                : `${rescuedCount} reinscritos de ${contactedCount} con gestión registrada`}
 
             </p>
+
+            {unknownCount > 0 && <p className="mt-2 text-xs text-amber-700">{unknownCount} estado(s) antiguo(s) requieren revisión antes de contar la gestión.</p>}
 
           </div>
 
@@ -6982,7 +6411,7 @@ const DashboardContinuidad = () => {
 
               <p className="text-xs text-emerald-500">
 
-                Todos los L01 de las listas nuevas
+                Ingresos L01 que no estaban en el período anterior
 
               </p>
 
@@ -7366,6 +6795,7 @@ const DashboardContinuidad = () => {
 
 
             <select
+              aria-label="Lista de estudiantes"
               value={
                 tableView
               }
@@ -7645,442 +7075,73 @@ const DashboardContinuidad = () => {
         <div className="overflow-x-auto">
 
           <table className="w-full text-left whitespace-nowrap">
-
-            <thead>
-
-              <tr className="bg-slate-50 text-xs uppercase text-slate-500">
-
-
-                {tableView ===
-                  "desercion" && (
-
-                  <th className="p-4">
-
-                    Estatus CRM
-
-                  </th>
-
-                )}
-
-
-                <th className="p-4">
-
-                  Estudiante
-
-                </th>
-
-                <th className="p-4">
-
-                  Cédula
-
-                </th>
-
-
-                {(tableView ===
-                  "transNinosJovenes" ||
-                  tableView ===
-                    "transNinosAdultos" ||
-                  tableView ===
-                    "transJovenesAdultos") ? (
-
-                  <>
-
-                    <th className="p-4">
-
-                      Categoría Anterior
-
-                    </th>
-
-                    <th className="p-4">
-
-                      Categoría Nueva
-
-                    </th>
-
-                  </>
-
-                ) : (
-
-                  <th className="p-4">
-
-                    Categoría
-
-                  </th>
-
-                )}
-
-
-                <th className="p-4">
-
-                  Nivel
-
-                </th>
-
-
-                {tableView ===
-                  "cambios" ? (
-
-                  <>
-
-                    <th className="p-4">
-
-                      Frecuencia Anterior
-
-                    </th>
-
-                    <th className="p-4">
-
-                      Cambio
-
-                    </th>
-
-                    <th className="p-4">
-
-                      Frecuencia Nueva
-
-                    </th>
-
-                  </>
-
-                ) : (
-
-                  <th className="p-4">
-
-                    Frecuencia
-
-                  </th>
-
-                )}
-
-
-                <th className="p-4">
-
-                  Horario
-
-                </th>
-
-                <th className="p-4">
-
-                  Email
-
-                </th>
-
-                <th className="p-4">
-
-                  Teléfono
-
-                </th>
-
-
-                <th className="p-4">
-
-                  Contacto
-
-                </th>
-
-
-                {tableView ===
-                  "desercion" && (
-
-                  <th className="p-4">
-
-                    Acción CRM
-
-                  </th>
-
-                )}
-
+            <thead style={{ background: "linear-gradient(110deg, #09458A, #155EA8)" }}>
+              <tr className="text-xs uppercase text-white">
+                {listColumns.map((column) => <th key={column.label} scope="col" className="p-4">{column.label}</th>)}
               </tr>
-
             </thead>
-
-
             <tbody className="divide-y divide-slate-100 text-sm">
-
-              {filteredData.map(
-                (student) => {
-
-                  const crm =
-                    crmData[
-                      student.idNorm
-                    ] || {
-                      status:
-                        "Pendiente",
-                    };
-
-
-                  const whatsapp =
-                    normalizeWhatsAppPhone(
-                      student.phone
-                    );
-
-
-                  return (
-
-                    <tr
-                      key={`${student.idNorm}-${tableView}`}
-                      className="hover:bg-slate-50"
-                    >
-
-
-                      {tableView ===
-                        "desercion" && (
-
-                        <td className="p-4">
-
-                          <span
-                            className={`px-3 py-1 rounded-full text-xs font-bold border ${getCrmStatusColor(
-                              crm.status
-                            )}`}
+              {filteredData.map((student) => {
+                const crm = crmData[student.idNorm];
+                const status = getCrmStatus(crm);
+                const whatsapp = normalizeWhatsAppPhone(student.phone);
+                return (
+                  <tr key={`${student.idNorm}-${tableView}`} className="even:bg-blue-50/30 hover:bg-slate-50">
+                    {listColumns.map((column) => {
+                      const value = column.value(student);
+                      if (column.label === "Estado CRM") {
+                        return <td key={column.label} className="p-4">
+                          <select
+                            aria-label={`Estado CRM de ${student.name}`}
+                            title={status}
+                            disabled={exportBusy === "crm"}
+                            value={status}
+                            onChange={(event) => updateCrmStatus(student, event.target.value)}
+                            className={`w-80 max-w-96 rounded-lg border px-3 py-2 text-xs font-semibold ${getCrmStatusColor(status)}`}
                           >
-
-                            {crm.status}
-
-                          </span>
-
-                        </td>
-
-                      )}
-
-
-                      <td className="p-4 font-bold text-slate-800">
-
-                        {student.name}
-
-                      </td>
-
-
-                      <td className="p-4 font-mono text-xs text-slate-500">
-
-                        {student.id}
-
-                      </td>
-
-
-                      {(tableView ===
-                        "transNinosJovenes" ||
-                        tableView ===
-                          "transNinosAdultos" ||
-                        tableView ===
-                          "transJovenesAdultos") ? (
-
-                        <>
-
-                          <td className="p-4">
-
-                            {student.oldCategory}
-
-                          </td>
-
-                          <td className="p-4 font-semibold text-blue-600">
-
-                            {student.newCategory ||
-                              student.category}
-
-                          </td>
-
-                        </>
-
-                      ) : (
-
-                        <td className="p-4">
-
-                          {student.category}
-
-                        </td>
-
-                      )}
-
-
-                      <td className="p-4">
-
-                        <span className="bg-slate-100 px-2 py-1 rounded text-xs font-bold">
-
-                          {student.levelNorm}
-
-                        </span>
-
-                      </td>
-
-
-                      {tableView ===
-                        "cambios" ? (
-
-                        <>
-
-                          <td className="p-4 text-slate-600">
-
-                            {student.oldFrequency ||
-                              "N/A"}
-
-                          </td>
-
-
-                          <td className="p-4">
-
-                            <span className="inline-flex items-center gap-2 font-semibold text-amber-700">
-
-                              {student.oldFrequency ||
-                                "N/A"}
-
-                              <ArrowRight className="h-4 w-4" />
-
-                              {student.newFrequency ||
-                                student.frequencyNorm}
-
-                            </span>
-
-                          </td>
-
-
-                          <td className="p-4 text-blue-600 font-semibold">
-
-                            {student.newFrequency ||
-                              student.frequencyNorm}
-
-                          </td>
-
-                        </>
-
-                      ) : (
-
-                        <td className="p-4">
-
-                          {student.frequencyNorm}
-
-                        </td>
-
-                      )}
-
-
-                      <td className="p-4">
-
-                        {student.scheduleBlock}
-
-                      </td>
-
-
-                      <td className="p-4 text-slate-500">
-
-                        {student.email ||
-                          "N/A"}
-
-                      </td>
-
-
-                      <td className="p-4">
-
-                        {student.phone ||
-                          "N/A"}
-
-                      </td>
-
-
-                      <td className="p-4">
-
-                        {student.phone ? (
-
-                          <div className="flex gap-2">
-
-                            {whatsapp && (
-
-                              <a
-                                href={`https://wa.me/${whatsapp}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="p-2 bg-green-100 text-green-600 rounded-lg"
-                                title="WhatsApp"
-                              >
-
-                                <MessageCircle className="h-4 w-4" />
-
-                              </a>
-
-                            )}
-
-
-                            <a
-                              href={`tel:${student.phone}`}
-                              className="p-2 bg-blue-100 text-blue-600 rounded-lg"
-                              title="Llamar"
-                            >
-
-                              <Phone className="h-4 w-4" />
-
-                            </a>
-
-                          </div>
-
-                        ) : (
-
-                          <span className="text-slate-400">
-
-                            N/A
-
-                          </span>
-
-                        )}
-
-                      </td>
-
-
-                      {tableView ===
-                        "desercion" && (
-
-                        <td className="p-4">
-
+                            <CrmStatusOptions value={status} />
+                          </select>
+                        </td>;
+                      }
+                      if (column.label === "Observaciones") {
+                        return <td key={column.label} className="p-4 min-w-72 max-w-96 whitespace-normal">
+                          <p className="whitespace-pre-wrap break-words text-slate-600">{value || "Sin observaciones"}</p>
                           <button
                             type="button"
-                            onClick={() =>
-                              setCrmModal({
-                                isOpen:
-                                  true,
-
-                                student,
-                              })
-                            }
-                            className="bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs flex items-center gap-2"
+                            disabled={exportBusy === "crm"}
+                            onClick={() => setCrmModal({ isOpen: true, student })}
+                            aria-label={`Editar observaciones de ${student.name}`}
+                            className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700"
                           >
-
-                            <Edit3 className="h-3 w-3" />
-
-                            Gestionar
-
+                            <Edit3 className="h-3 w-3" /> Editar observaciones
                           </button>
-
-                        </td>
-
-                      )}
-
-                    </tr>
-
-                  );
-
-                }
-              )}
-
-
-              {!filteredData.length && (
-
-                <tr>
-
-                  <td
-                    colSpan={
-                      14
-                    }
-                    className="p-8 text-center text-slate-400"
-                  >
-
-                    No hay registros que coincidan con los filtros seleccionados.
-
-                  </td>
-
-                </tr>
-
-              )}
-
+                        </td>;
+                      }
+                      if (column.label === "Teléfono") {
+                        return <td key={column.label} className="p-4">
+                          <div className="flex items-center gap-2">
+                            <span>{value || "N/A"}</span>
+                            {whatsapp && <a href={`https://wa.me/${whatsapp}`} target="_blank" rel="noreferrer" className="rounded-lg bg-green-100 p-2 text-green-700" aria-label={`WhatsApp de ${student.name}`}><MessageCircle className="h-4 w-4" /></a>}
+                            {student.phone && <a href={`tel:${student.phone}`} className="rounded-lg bg-blue-100 p-2 text-blue-700" aria-label={`Llamar a ${student.name}`}><Phone className="h-4 w-4" /></a>}
+                          </div>
+                        </td>;
+                      }
+                      if (column.label === "Nombre completo") {
+                        return <td key={column.label} className="p-4 min-w-52 max-w-72 whitespace-normal font-bold text-slate-800">{value}</td>;
+                      }
+                      if (column.label === "Cédula") {
+                        return <td key={column.label} className="p-4 font-mono text-xs text-slate-500">{value}</td>;
+                      }
+                      if (column.label.startsWith("Nivel")) {
+                        return <td key={column.label} className="p-4"><span className="rounded bg-slate-100 px-2 py-1 text-xs font-bold">{value}</span></td>;
+                      }
+                      return <td key={column.label} className="p-4 text-slate-600">{value || "N/A"}</td>;
+                    })}
+                  </tr>
+                );
+              })}
+              {!filteredData.length && <tr><td colSpan={listColumns.length} className="p-8 text-center text-slate-400">No hay registros que coincidan con los filtros seleccionados.</td></tr>}
             </tbody>
-
           </table>
 
         </div>
@@ -8092,246 +7153,58 @@ const DashboardContinuidad = () => {
           CRM MODAL
           =================================================== */}
 
-      {crmModal.isOpen &&
-        crmModal.student && (
-
+      {crmModal.isOpen && crmModal.student && (
         <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
-
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
-
-
-            <div className="p-5 border-b bg-slate-50 flex justify-between">
-
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="crm-dialog-title"
+            onKeyDown={(event) => { if (event.key === "Escape") setCrmModal({ isOpen: false, student: null }); }}
+            className="bg-white rounded-2xl shadow-xl w-full max-w-lg"
+          >
+            <div className="p-5 border-b bg-slate-50 flex justify-between rounded-t-2xl">
               <div>
-
-                <h3 className="font-bold">
-
-                  Gestionar Alumno
-
-                </h3>
-
-                <p className="text-xs text-slate-500">
-
-                  {crmModal.student.name}{" "}
-
-                  ({crmModal.student.id})
-
-                </p>
-
+                <h3 id="crm-dialog-title" className="font-bold">Seguimiento del estudiante</h3>
+                <p className="text-xs text-slate-500">{crmModal.student.name} ({crmModal.student.id})</p>
               </div>
-
-
-              <button
-                type="button"
-                onClick={() =>
-                  setCrmModal({
-                    isOpen:
-                      false,
-
-                    student:
-                      null,
-                  })
-                }
-              >
-
+              <button type="button" aria-label="Cerrar seguimiento" onClick={() => setCrmModal({ isOpen: false, student: null })}>
                 <XCircle className="h-6 w-6 text-slate-400" />
-
               </button>
-
             </div>
-
-
-            <form
-              onSubmit={
-                saveCrmData
-              }
-              className="p-5 space-y-4"
-            >
-
-
+            <form onSubmit={saveCrmData} className="p-5 space-y-4">
               <div>
-
-                <label className="block text-xs font-bold mb-1">
-
-                  Estatus del Rescate
-
-                </label>
-
+                <label htmlFor="crm-status" className="block text-xs font-bold mb-1">Estado CRM</label>
                 <select
+                  id="crm-status"
                   name="status"
-                  defaultValue={
-                    crmData[
-                      crmModal
-                        .student
-                        .idNorm
-                    ]?.status ||
-                    "Pendiente"
-                  }
+                  disabled={exportBusy === "crm"}
+                  autoFocus
+                  defaultValue={getCrmStatus(crmData[crmModal.student.idNorm])}
                   className="w-full border rounded-lg p-2.5 text-sm"
                 >
-
-                  <option value="Pendiente">
-
-                    Pendiente
-
-                  </option>
-
-                  <option value="En Gestión">
-
-                    En Gestión
-
-                  </option>
-
-                  <option value="Rescatado">
-
-                    Rescatado
-
-                  </option>
-
-                  <option value="Pérdida Definitiva">
-
-                    Pérdida Definitiva
-
-                  </option>
-
+                  <CrmStatusOptions value={getCrmStatus(crmData[crmModal.student.idNorm])} />
                 </select>
-
               </div>
-
-
               <div>
-
-                <label className="block text-xs font-bold mb-1">
-
-                  Motivo Principal
-
-                </label>
-
-                <select
-                  name="motive"
-                  defaultValue={
-                    crmData[
-                      crmModal
-                        .student
-                        .idNorm
-                    ]?.motive ||
-                    ""
-                  }
-                  className="w-full border rounded-lg p-2.5 text-sm"
-                >
-
-                  <option value="">
-
-                    Seleccione...
-
-                  </option>
-
-                  <option value="Económico">
-
-                    Económico / Presupuesto
-
-                  </option>
-
-                  <option value="Horario Incompatible">
-
-                    Horario Incompatible
-
-                  </option>
-
-                  <option value="Viaje / Mudanza">
-
-                    Viaje / Mudanza
-
-                  </option>
-
-                  <option value="Calidad Académica">
-
-                    Descontento Académico
-
-                  </option>
-
-                  <option value="Salud">
-
-                    Salud / Motivos Personales
-
-                  </option>
-
-                  <option value="Otro">
-
-                    Otro
-
-                  </option>
-
-                </select>
-
-              </div>
-
-
-              <div>
-
-                <label className="block text-xs font-bold mb-1">
-
-                  Notas
-
-                </label>
-
+                <label htmlFor="crm-observations" className="block text-xs font-bold mb-1">Observaciones</label>
                 <textarea
-                  name="notes"
-                  rows={
-                    4
-                  }
-                  defaultValue={
-                    crmData[
-                      crmModal
-                        .student
-                        .idNorm
-                    ]?.notes ||
-                    ""
-                  }
-                  className="w-full border rounded-lg p-2 text-sm"
+                  id="crm-observations"
+                  name="observations"
+                  disabled={exportBusy === "crm"}
+                  rows={5}
+                  defaultValue={getCrmObservations(crmData[crmModal.student.idNorm])}
+                  placeholder="Registra la respuesta, el motivo y el próximo paso de seguimiento."
+                  className="w-full border rounded-lg p-2.5 text-sm"
                 />
-
               </div>
-
-
+              <p className="text-xs text-slate-500">El seguimiento CRM no modifica los indicadores calculados a partir de los PDF.</p>
               <div className="flex justify-end gap-3">
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCrmModal({
-                      isOpen:
-                        false,
-
-                      student:
-                        null,
-                    })
-                  }
-                  className="px-4 py-2 text-sm"
-                >
-
-                  Cancelar
-
-                </button>
-
-
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-sm font-bold text-white bg-blue-600 rounded-lg"
-                >
-
-                  Guardar Gestión
-
-                </button>
-
+                <button type="button" onClick={() => setCrmModal({ isOpen: false, student: null })} className="px-4 py-2 text-sm">Cancelar</button>
+                <button type="submit" disabled={exportBusy === "crm"} className="px-4 py-2 text-sm font-bold text-white bg-blue-600 rounded-lg">Guardar seguimiento</button>
               </div>
-
             </form>
-
           </div>
-
         </div>
-
       )}
 
     </div>

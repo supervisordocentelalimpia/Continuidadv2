@@ -304,80 +304,163 @@ export function buildFrequencyReportPdfDefinition(report, actionPlans = []) {
 }
 
 
-const waitForFrameLoad = (iframe) => new Promise((resolve, reject) => {
-  const timeout = window.setTimeout(() => reject(new Error("El reporte tardó demasiado en renderizarse.")), 10000);
-  iframe.onload = () => {
-    window.clearTimeout(timeout);
-    resolve();
-  };
-});
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
+const A4_WIDTH_PX = Math.round(210 * 96 / 25.4);
+const A4_HEIGHT_PX = Math.round(297 * 96 / 25.4);
+const RENDER_TIMEOUT_MS = 10000;
 
-const waitForDocumentImages = async (doc) => {
-  const images = Array.from(doc.images || []);
-  await Promise.all(images.map((image) => {
-    if (image.complete) return Promise.resolve();
-    return new Promise((resolve) => {
-      image.addEventListener("load", resolve, { once: true });
-      image.addEventListener("error", resolve, { once: true });
-    });
-  }));
+const abortError = () => Object.assign(new Error("La generación del reporte fue cancelada."), { name: "AbortError" });
+
+const throwIfAborted = (signal) => {
+  if (signal?.aborted) throw abortError();
 };
 
-const renderHtmlPageToPng = async (pageElement, styleText, scale = 1.5) => {
-  const cssPxPerMm = 96 / 25.4;
-  const width = Math.round(210 * cssPxPerMm);
-  const height = Math.round(297 * cssPxPerMm);
-  const clone = pageElement.cloneNode(true);
+const waitForFrameLoad = (iframe, { signal, timeoutMs = RENDER_TIMEOUT_MS } = {}) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(abortError());
+
+  const finish = (error) => {
+    clearTimeout(timeout);
+    iframe.removeEventListener("load", onLoad);
+    iframe.removeEventListener("error", onError);
+    signal?.removeEventListener("abort", onAbort);
+    if (error) reject(error);
+    else resolve();
+  };
+  const onLoad = () => {
+    // Ignora el load inicial de about:blank antes de que srcdoc esté listo.
+    if (iframe.contentDocument?.querySelector(".report-page")) finish();
+  };
+  const onError = () => finish(new Error("No se pudo cargar el HTML del reporte."));
+  const onAbort = () => finish(abortError());
+  const timeout = setTimeout(() => finish(new Error("El reporte tardó demasiado en renderizarse.")), timeoutMs);
+  iframe.addEventListener("load", onLoad);
+  iframe.addEventListener("error", onError);
+  signal?.addEventListener("abort", onAbort, { once: true });
+});
+
+const waitForImage = (image, { signal, timeoutMs = RENDER_TIMEOUT_MS } = {}) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(abortError());
+  if (image.complete) {
+    if (image.naturalWidth > 0) return resolve();
+    return reject(new Error("No se pudo cargar una imagen del reporte."));
+  }
+
+  const finish = (error) => {
+    clearTimeout(timeout);
+    image.removeEventListener("load", onLoad);
+    image.removeEventListener("error", onError);
+    signal?.removeEventListener("abort", onAbort);
+    if (error) reject(error);
+    else resolve();
+  };
+  const onLoad = () => finish(image.naturalWidth > 0 ? undefined : new Error("La imagen del reporte no contiene datos."));
+  const onError = () => finish(new Error("No se pudo cargar una imagen del reporte."));
+  const onAbort = () => finish(abortError());
+  const timeout = setTimeout(() => finish(new Error("Una imagen del reporte tardó demasiado en cargarse.")), timeoutMs);
+  image.addEventListener("load", onLoad);
+  image.addEventListener("error", onError);
+  signal?.addEventListener("abort", onAbort, { once: true });
+});
+
+export const waitForDocumentImages = async (doc, options = {}) => {
+  throwIfAborted(options.signal);
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    await Promise.all(Array.from(doc.images || []).map((image) => waitForImage(image, {
+      ...options,
+      signal: controller.signal,
+    })));
+  } finally {
+    controller.abort();
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+};
+
+const assertPageFitsA4 = (pageElement) => {
+  const rect = pageElement.getBoundingClientRect();
+  const height = Math.max(rect.height, pageElement.scrollHeight);
+  const width = Math.max(rect.width, pageElement.scrollWidth);
+  if (height > A4_HEIGHT_PX + 2 || width > A4_WIDTH_PX + 2) {
+    throw new Error("El contenido del reporte requiere más espacio que una página A4. Usa la impresión del navegador para conservarlo completo.");
+  }
+};
+
+/**
+ * Serializa un árbol XML real. outerHTML produce etiquetas HTML como <img>
+ * o <br> que no son XML válido dentro de foreignObject.
+ */
+export const serializeReportPageSvg = (pageElement, styleText) => {
+  assertPageFitsA4(pageElement);
+  const sourceDoc = pageElement.ownerDocument;
+  const xml = sourceDoc.implementation.createDocument(SVG_NS, "svg", null);
+  const svg = xml.documentElement;
+  svg.setAttribute("width", String(A4_WIDTH_PX));
+  svg.setAttribute("height", String(A4_HEIGHT_PX));
+  svg.setAttribute("viewBox", `0 0 ${A4_WIDTH_PX} ${A4_HEIGHT_PX}`);
+
+  const foreignObject = xml.createElementNS(SVG_NS, "foreignObject");
+  foreignObject.setAttribute("width", String(A4_WIDTH_PX));
+  foreignObject.setAttribute("height", String(A4_HEIGHT_PX));
+  const wrapper = xml.createElementNS(XHTML_NS, "div");
+  wrapper.setAttribute("style", `width:${A4_WIDTH_PX}px;height:${A4_HEIGHT_PX}px;margin:0;padding:0;background:#fff;color:#17324D;font-family:Inter,Arial,Helvetica,sans-serif;`);
+
+  const style = xml.createElementNS(XHTML_NS, "style");
+  style.textContent = `${styleText}\n.report-page{margin:0!important;box-shadow:none!important;width:210mm!important;height:297mm!important;min-height:297mm!important;}`;
+  const clone = xml.importNode(pageElement, true);
   clone.style.margin = "0";
   clone.style.boxShadow = "none";
-  clone.style.width = "210mm";
-  clone.style.height = "297mm";
-  clone.style.minHeight = "297mm";
-  clone.style.overflow = "hidden";
+  wrapper.append(style, clone);
+  foreignObject.append(wrapper);
+  svg.append(foreignObject);
 
-  const xhtml = `
-    <div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;margin:0;padding:0;overflow:hidden;background:#fff;">
-      <style>
-        html,body{margin:0!important;padding:0!important;background:#fff!important;width:100%!important;height:100%!important;}
-        ${styleText}
-        .report-page{margin:0!important;box-shadow:none!important;width:210mm!important;height:297mm!important;min-height:297mm!important;overflow:hidden!important;}
-      </style>
-      ${clone.outerHTML}
-    </div>`;
+  const Serializer = sourceDoc.defaultView?.XMLSerializer || globalThis.XMLSerializer;
+  return new Serializer().serializeToString(xml);
+};
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject x="0" y="0" width="${width}" height="${height}">${xhtml}</foreignObject></svg>`;
-  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
+const renderHtmlPageToPng = async (pageElement, styleText, { signal, scale = 1.5 } = {}) => {
+  throwIfAborted(signal);
+  const svg = serializeReportPageSvg(pageElement, styleText);
+  // Chromium considera contaminado un canvas al dibujar este foreignObject
+  // desde blob:. Un SVG autónomo como data: conserva la captura exportable.
+  const imageSource = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const image = new Image();
+  let canvas;
 
   try {
-    const image = new Image();
-    await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = () => reject(new Error("No se pudo rasterizar una página del reporte."));
-      image.src = url;
-    });
+    image.src = imageSource;
+    await waitForImage(image, { signal });
+    throwIfAborted(signal);
 
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
+    canvas = document.createElement("canvas");
+    canvas.width = Math.round(A4_WIDTH_PX * scale);
+    canvas.height = Math.round(A4_HEIGHT_PX * scale);
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("No se pudo crear el lienzo para el PDF.");
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.drawImage(image, 0, 0, width, height);
-    return canvas.toDataURL("image/png", 1);
+    ctx.drawImage(image, 0, 0, A4_WIDTH_PX, A4_HEIGHT_PX);
+    return canvas.toDataURL("image/png");
   } finally {
-    URL.revokeObjectURL(url);
+    image.removeAttribute("src");
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 };
 
 /**
- * Genera un PDF visualmente idéntico al HTML del reporte.
- * Se renderiza el mismo HTML en un iframe oculto y cada página A4 se captura
- * como imagen de alta resolución para pdfMake. No existe un segundo diseño.
+ * Captura el diseño HTML a tamaño A4. Si el contenido excede una página,
+ * rechaza la captura para que la impresión del navegador pueda paginarlo
+ * completo, en lugar de recortar estudiantes o planes de acción.
  */
-export async function buildExactFrequencyReportPdfDefinition(report, actionPlans = []) {
+export async function buildExactFrequencyReportPdfDefinition(report, actionPlans = [], { signal } = {}) {
+  throwIfAborted(signal);
   if (typeof document === "undefined" || typeof window === "undefined") {
     return buildFrequencyReportPdfDefinition(report, actionPlans);
   }
@@ -389,34 +472,30 @@ export async function buildExactFrequencyReportPdfDefinition(report, actionPlans
   iframe.style.position = "fixed";
   iframe.style.left = "-20000px";
   iframe.style.top = "0";
-  iframe.style.width = "794px";
+  iframe.style.width = "1200px";
   iframe.style.height = "1123px";
   iframe.style.border = "0";
   iframe.style.opacity = "0";
   iframe.style.pointerEvents = "none";
 
-  document.body.appendChild(iframe);
-
   try {
-    const loaded = waitForFrameLoad(iframe);
+    const loaded = waitForFrameLoad(iframe, { signal });
     iframe.srcdoc = html;
+    document.body.appendChild(iframe);
     await loaded;
 
     const doc = iframe.contentDocument;
     if (!doc) throw new Error("No se pudo preparar el HTML para el PDF.");
-
-    await waitForDocumentImages(doc);
-
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      const chartRoot = doc.getElementById("dropoutChart");
-      if (!chartRoot || chartRoot.querySelector("svg")) break;
-      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    doc.body.dataset.reportCapture = "true";
+    await waitForDocumentImages(doc, { signal });
+    const chartRoot = doc.getElementById("dropoutChart");
+    if (chartRoot && !chartRoot.querySelector("svg")) {
+      throw new Error("No se pudo dibujar el gráfico del reporte.");
     }
-
-    await new Promise((resolve) => window.setTimeout(resolve, 80));
 
     const pages = Array.from(doc.querySelectorAll(".report-page"));
     if (!pages.length) throw new Error("No se encontraron páginas para exportar.");
+    pages.forEach(assertPageFitsA4);
 
     const styleText = Array.from(doc.querySelectorAll("style"))
       .map((style) => style.textContent || "")
@@ -424,7 +503,7 @@ export async function buildExactFrequencyReportPdfDefinition(report, actionPlans
 
     const images = [];
     for (const page of pages) {
-      images.push(await renderHtmlPageToPng(page, styleText));
+      images.push(await renderHtmlPageToPng(page, styleText, { signal }));
     }
 
     const a4Width = 595.28;

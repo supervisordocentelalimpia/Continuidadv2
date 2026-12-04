@@ -1,7 +1,5 @@
 // src/utils/parseCevazPdf.js
 
-import { extractTextFromPdf } from "./pdfText";
-
 import {
   detectFrequency,
   FREQUENCIES,
@@ -2113,6 +2111,8 @@ export async function parseCevazPdf(
     );
   }
 
+
+  const { extractTextFromPdf } = await import("./pdfText");
 
   const text =
     await extractTextFromPdf(
