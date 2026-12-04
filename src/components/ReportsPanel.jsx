@@ -43,6 +43,13 @@ const readStoredContext = () => {
 
 export default function ReportsPanel({ analysisData, actionPlans, onBack, onDownloadPdf }) {
   const frequencies = useMemo(() => getAvailableReportFrequencies(analysisData), [analysisData]);
+  const reportModels = useMemo(
+    () => new Map(frequencies.map((frequency) => [
+      frequency,
+      buildFrequencyReportData(analysisData, frequency),
+    ])),
+    [analysisData, frequencies]
+  );
   const [busyFrequency, setBusyFrequency] = useState("");
   const [error, setError] = useState("");
   const [dateRanges, setDateRanges] = useState({});
@@ -50,7 +57,10 @@ export default function ReportsPanel({ analysisData, actionPlans, onBack, onDown
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(REPORT_CONTEXT_KEY, JSON.stringify(reportContext));
+      window.localStorage.setItem(REPORT_CONTEXT_KEY, JSON.stringify({
+        ...reportContext,
+        siteName: getReportSite(reportContext.siteId).name,
+      }));
     } catch {
       // Si el navegador bloquea localStorage, el reporte sigue funcionando en memoria.
     }
@@ -69,7 +79,8 @@ export default function ReportsPanel({ analysisData, actionPlans, onBack, onDown
   };
 
   const reportFor = (frequency) => {
-    const base = buildFrequencyReportData(analysisData, frequency);
+    const base = reportModels.get(frequency);
+    if (!base) throw new Error("No hay datos disponibles para esta frecuencia.");
     const custom = dateRanges[frequency] || {};
     const hasStart = Object.prototype.hasOwnProperty.call(custom, "start");
     const hasEnd = Object.prototype.hasOwnProperty.call(custom, "end");
@@ -78,6 +89,7 @@ export default function ReportsPanel({ analysisData, actionPlans, onBack, onDown
       ...base,
       metadata: {
         ...base.metadata,
+        generatedAt: new Date().toISOString(),
         registrationStart: hasStart ? custom.start : (base.metadata?.registrationStart || ""),
         registrationEnd: hasEnd ? custom.end : (base.metadata?.registrationEnd || base.metadata?.detectedEndDate || ""),
         evaluatedPeriod: reportContext.evaluatedPeriod.trim(),
@@ -146,7 +158,7 @@ export default function ReportsPanel({ analysisData, actionPlans, onBack, onDown
 
       <main className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
         {frequencies.map((frequency) => {
-          const report = reportFor(frequency);
+          const report = reportModels.get(frequency);
           const { accent, light, dark } = getReportFrequencyTheme(frequency);
           const range = dateRanges[frequency] || {};
           const endValue = Object.prototype.hasOwnProperty.call(range, "end")

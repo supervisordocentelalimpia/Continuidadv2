@@ -2,132 +2,79 @@ name: Validar y desplegar Dashboard de Continuidad
 
 on:
   push:
-    branches:
-      - main
-
+    branches: [main]
   pull_request:
-    branches:
-      - main
-
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-
   validate:
-    name: Validar aplicación
+    name: Validar y preparar aplicación
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Configurar Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Mostrar versiones del entorno
-        run: |
-          echo "Node:"
-          node --version
-          echo "NPM:"
-          npm --version
+      - name: Instalar dependencias verificadas
+        run: npm ci
 
-      - name: Instalar dependencias
-        run: npm install
+      - name: Revisar dependencias de producción
+        run: npm audit --omit=dev --audit-level=high
 
-      - name: Ejecutar pruebas automáticas
-        run: npm run test -- --passWithNoTests
+      - name: Ejecutar pruebas unitarias
+        run: npm run test
 
       - name: Compilar aplicación
         run: npm run build
 
-      - name: Verificar resultado de compilación
-        run: |
-          if [ ! -d "dist" ]; then
-            echo "ERROR: No existe la carpeta dist."
-            exit 1
-          fi
+      - name: Verificar artefacto
+        run: test -s dist/index.html
 
-          if [ ! -f "dist/index.html" ]; then
-            echo "ERROR: No existe dist/index.html."
-            exit 1
-          fi
+      - name: Instalar Chromium para las pruebas
+        run: npx playwright install --with-deps chromium
 
-          echo "Compilación validada correctamente."
+      - name: Probar la aplicación compilada
+        run: npm run test:e2e
 
-  build:
-    name: Preparar GitHub Pages
-    needs:
-      - validate
-
-    if: >
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch'
-
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Descargar repositorio
-        uses: actions/checkout@v4
-
-      - name: Configurar Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Instalar dependencias
-        run: npm install
-
-      - name: Configurar GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Compilar versión de producción
-        run: npm run build
-
-      - name: Verificar archivos de producción
-        run: |
-          echo "Contenido de dist:"
-          ls -la dist
-
-          if [ ! -f "dist/index.html" ]; then
-            echo "ERROR: dist/index.html no fue generado."
-            exit 1
-          fi
-
-          echo "Artefacto preparado correctamente."
-
-      - name: Subir artefacto de GitHub Pages
-        uses: actions/upload-pages-artifact@v3
+      - name: Subir el artefacto validado de GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ./dist
 
   deploy:
-    name: Publicar aplicación
-
-    needs:
-      - build
-
-    if: >
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch'
-
+    name: Publicar el artefacto validado
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
-      - name: Desplegar en GitHub Pages
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Desplegar el mismo artefacto
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

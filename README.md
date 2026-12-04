@@ -1,0 +1,66 @@
+# Dashboard de Continuidad CEVAZ
+
+Aplicación React para comparar listas SGA de dos períodos, revisar continuidad estudiantil y exportar indicadores, listas y reportes. Los PDFs se leen en el navegador; el análisis, el CRM y la generación de archivos no requieren un servidor de datos ni una cuenta de Google.
+
+## Desarrollo y verificación
+
+Requiere Node.js 24.22.3, definido en `.nvmrc`.
+
+```bash
+nvm use
+npm ci
+npm run dev
+```
+
+Para verificar la aplicación y las descargas:
+
+```bash
+npx playwright install chromium
+npm run check
+```
+
+`check` ejecuta las pruebas unitarias, compila y prueba el resultado con Playwright en `/Continuidadv2/`, la misma ruta de GitHub Pages. Los datos de los tests son ficticios. Si ya hay un Chromium compatible instalado, se puede indicar su ruta mediante `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
+
+Para revisar sólo el build:
+
+```bash
+npm run build
+npm run preview
+```
+
+## Uso del Excel
+
+La descarga respeta la selección **Indicadores + lista actual**, **Solo indicadores** o **Solo lista actual**. Los indicadores describen el análisis completo; la lista respeta los filtros de la pantalla.
+
+El libro incluye, según la selección:
+
+- **Indicadores:** resumen y detalle con la paleta institucional azul y roja.
+- **Fuga por nivel, horario y frecuencia:** desglose con valores numéricos y porcentajes editables.
+- **Calidad de datos:** advertencias del análisis.
+- **Lista actual:** estudiantes de la vista seleccionada y, cuando corresponde, campos del CRM.
+
+Los encabezados incluyen filtros y quedan inmovilizados. Las cédulas y teléfonos se guardan como texto para conservar ceros iniciales y prefijos. Los porcentajes se guardan como valores numéricos con formato de porcentaje.
+
+### Editar y volver a importar el seguimiento
+
+1. Seleccionar **Deserciones / Fugas** y descargar el Excel con la lista.
+2. Editar las columnas **Estatus CRM**, **Motivo CRM** y **Notas CRM** de **Lista actual**.
+3. Guardar el `.xlsx` y usar **Importar CRM** en el mismo análisis.
+
+El importador encuentra la tabla aunque haya otras hojas o títulos antes del encabezado. También acepta los nombres de columnas del formato anterior. Las celdas vacías conservan el seguimiento existente; para borrar un campo, hacerlo desde el editor CRM de la aplicación. Los estados permitidos son Pendiente, En Gestión, Rescatado y Pérdida Definitiva. La pantalla informa filas modificadas, sin cambios, omitidas, inválidas y duplicadas.
+
+Las fórmulas en columnas CRM se rechazan; si un valor proviene de una fórmula, pegarlo como valor antes de importar. El programa no ejecuta fórmulas del archivo.
+
+## Reportes y almacenamiento
+
+Los reportes por frecuencia mantienen sus salidas HTML y PDF. La captura PDF comprueba que cada página quepa en A4; si el contenido es demasiado largo, usa la impresión del navegador para conservarlo completo. Si las ventanas emergentes están bloqueadas, abrir **Ver reporte** y usar la impresión del navegador.
+
+El CRM y los planes se guardan en `localStorage` del navegador. Los datos no se sincronizan entre equipos; borrar el almacenamiento del sitio elimina esa copia. La aplicación informa si el navegador no puede guardar un cambio del CRM. Descargar el Excel permite conservar el seguimiento fuera del navegador.
+
+Las bibliotecas de PDF, Word y Excel se cargan cuando se usan. El procesamiento sigue siendo local; la aplicación necesita tener disponibles sus archivos de código para abrir cada función.
+
+## Actualización y publicación
+
+Las versiones y su archivo de bloqueo están fijados. Los cambios se revisan en una rama; GitHub Actions ejecuta las pruebas antes de publicar `main`. El despliegue usa el mismo `dist` que pasó las pruebas, sin recompilarlo.
+
+Consultar [dependencias y compatibilidad](docs/DEPENDENCIAS.md) y [procedencia de SheetJS](vendor/README.md). Para revertir una actualización publicada, revertir su commit en `main` y dejar que el flujo vuelva a validar y publicar. El cambio no altera las claves existentes del CRM ni de los planes.
