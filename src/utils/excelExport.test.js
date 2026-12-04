@@ -32,7 +32,7 @@ describe("Excel de continuidad", () => {
       dropoutLevelRows: [["L02", 3]],
       dropoutScheduleRows: [["8:00 AM - 10:40 AM", 9, 3, 6, "33.3%"]],
       dropoutFrequencyRows: [["SABATINO", 9, 3, 6, 33.3]],
-      qualityRows: [["Sin advertencias", "La validación no reportó advertencias."]],
+      qualityRows: [["", "La validación no reportó advertencias."]],
     });
     const buffer = await workbook.xlsx.writeBuffer();
     const reopened = new ExcelJS.Workbook();
@@ -41,55 +41,66 @@ describe("Excel de continuidad", () => {
       "Indicadores", "Fuga por nivel", "Fuga por horario", "Fuga por frecuencia", "Calidad de datos", "Lista actual",
     ]);
     const indicators = reopened.getWorksheet("Indicadores");
-    expect(indicators.getCell("A1").value).toBe("Continuidad · 2026-12-04 · Sabatino");
-    expect(indicators.getCell("A1").value).not.toContain("CEVAZ");
-    expect(indicators.getCell("A1").font.color.argb).toBe(CEVAZ_EXCEL_THEME.blueDark);
-    expect(indicators.getRow(12).values.slice(1)).toEqual(["Indicador", "Valor", "Detalle"]);
-    expect(indicators.columnCount).toBe(3);
-    expect(indicators.getCell("A7").value).toBe("Estudiantes inscritos período anterior");
-    expect(indicators.getCell("C7").value).toBe("Estudiantes inscritos período nuevo");
-    expect(indicators.getCell("A9").value).toBe("Estudiantes reinscritos");
-    expect(indicators.getCell("C9").value).toBe("Estudiantes perdidos");
-    expect(["A8", "C8", "A10", "C10"].map((cell) => indicators.getCell(cell).value)).toEqual([10, 12, 6, 3]);
-    expect(indicators.getCell("C10").font.color.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
-    expect(indicators.getCell("B17").font.color.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
-    expect(indicators.getCell("B16").value).toBe(6);
-    expect(indicators.getCell("C16").value).toBeCloseTo(0.667);
-    expect(indicators.getCell("C16").numFmt).toBe("0.0%");
-    expect(indicators.getCell("B18").value).toBe(2.4);
-    expect(indicators.getCell("B18").numFmt).toBe("#,##0.0");
-    expect(indicators.getCell("C13").value).toBeNull();
+    expect(reopened.title).toBe("Continuidad · 2026-12-04 · Sabatino");
+    expect(indicators.getCell("B1").value).toBe("Indicadores de continuidad");
+    expect(indicators.getCell("B1").font.color.argb).toBe(CEVAZ_EXCEL_THEME.blueDark);
+    expect(indicators.getCell("B3").value).toContain("Hora de Caracas");
+    expect(indicators.getRow(10).values.slice(2)).toEqual(["Indicador", "Valor", "Detalle"]);
+    expect(indicators.columnCount).toBe(4);
+    expect(indicators.columns.map((column) => column.width)).toEqual([2.29, 58, 19.86, 76]);
+    expect(indicators.views[0].ySplit).toBe(10);
+    expect(indicators.getCell("B5").value).toBe("Estudiantes inscritos período anterior");
+    expect(indicators.getCell("D5").value).toBe("Estudiantes inscritos período nuevo");
+    expect(indicators.getCell("B7").value).toBe("Estudiantes reinscritos");
+    expect(indicators.getCell("D7").value).toBe("Estudiantes perdidos");
+    expect(["B6", "D6", "B8", "D8"].map((cell) => indicators.getCell(cell).value)).toEqual([10, 12, 6, 3]);
+    expect(indicators.getCell("D8").font.color.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
+    expect(indicators.getCell("C15").font.color.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
+    expect(indicators.getCell("C14").value).toBe(6);
+    expect(indicators.getCell("D14").value).toBeCloseTo(0.667);
+    expect(indicators.getCell("D14").numFmt).toBe("0.0%");
+    expect(indicators.getCell("C16").value).toBe(2.4);
+    expect(indicators.getCell("C16").numFmt).toBe("#,##0.0");
+    expect(indicators.getCell("D11").value).toBeNull();
+    const level = reopened.getWorksheet("Fuga por nivel");
+    expect(level.columns.map((column) => column.width)).toEqual([3.43, 8.57, 30]);
+    expect(level.getRow(2).values.slice(2)).toEqual(["Nivel", "Pérdidas"]);
+    expect(level.getRow(3).values.slice(2)).toEqual(["L02", 3]);
     const frequency = reopened.getWorksheet("Fuga por frecuencia");
-    expect(frequency.getCell("E7").value).toBeCloseTo(0.333);
-    expect(frequency.getCell("E7").numFmt).toBe("0.0%");
-    expect(frequency.getCell("A6").fill.fgColor.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
-    expect(frequency.getCell("C7").font.color.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
+    expect(frequency.getCell("F3").value).toBeCloseTo(0.333);
+    expect(frequency.getCell("F3").numFmt).toBe("0.0%");
+    expect(frequency.getCell("B2").fill.fgColor.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
+    expect(frequency.getCell("D3").font.color.argb).toBe(CEVAZ_EXCEL_THEME.redDark);
+    expect(reopened.getWorksheet("Calidad de datos").getCell("A3").value).toBeNull();
+    expect(reopened.getWorksheet("Calidad de datos").getCell("B3").value).toBe("La validación no reportó advertencias.");
     const students = reopened.getWorksheet("Lista actual");
-    expect(students.getCell("A2").value).toBe(list.title);
-    expect(students.getRow(6).values.slice(1)).toEqual(headers);
-    expect(students.getCell("B7").value).toBe("0012345");
-    expect(students.getCell("B7").type).toBe(ExcelJS.ValueType.String);
-    expect(students.getCell("H7").value).toBe("+580000000000");
-    expect(students.getCell("J7").value).toBe(literalNote);
-    expect(students.getCell("J7").type).toBe(ExcelJS.ValueType.String);
-    expect(students.getCell("J7").formula).toBeUndefined();
-    expect(students.getCell("J7").alignment.wrapText).toBe(true);
-    expect(students.getColumn(10).width).toBe(62);
-    expect(students.views[0].ySplit).toBe(6);
-    expect(students.autoFilter).toBe("A6:J7");
+    expect(students.getCell("A1").value).toBe(list.title);
+    expect(students.getRow(2).values.slice(1)).toEqual(headers);
+    expect(students.getCell("B3").value).toBe("0012345");
+    expect(students.getCell("B3").type).toBe(ExcelJS.ValueType.String);
+    expect(students.getCell("H3").value).toBe("+580000000000");
+    expect(students.getCell("J3").value).toBe(literalNote);
+    expect(students.getCell("J3").type).toBe(ExcelJS.ValueType.String);
+    expect(students.getCell("J3").formula).toBeUndefined();
+    expect(students.getCell("J3").alignment.wrapText).toBe(true);
+    expect(students.columns.map((column) => column.width)).toEqual([34, 19, 12.71, 8.57, 29, 19.14, 33, 19, 18, 62]);
+    expect(students.getRow(2).height).toBe(33.75);
+    expect(students.getRow(3).height).toBeGreaterThanOrEqual(37.5);
+    expect(students.views[0].ySplit).toBe(2);
+    expect(students.autoFilter).toBe("A2:J3");
     expect(students.pageSetup.paperSize).toBe(9);
     expect(students.pageSetup.fitToWidth).toBe(1);
-    expect(students.getCell("I7").dataValidation).toMatchObject({
+    expect(students.getCell("I3").dataValidation).toMatchObject({
       type: "list", formulae: ["ESTADOS_CRM"], errorStyle: "stop", showErrorMessage: true,
     });
     const catalog = reopened.getWorksheet("Opciones CRM");
     expect(catalog.state).toBe("hidden");
     expect(CRM_STATUSES.map((_, index) => catalog.getCell(index + 2, 1).value)).toEqual(CRM_STATUSES);
     expect(reopened.definedNames.getRanges("ESTADOS_CRM").ranges).toEqual([`'Opciones CRM'!$A$2:$A$${CRM_STATUSES.length + 1}`]);
-    expect(students.getCell("A5").value).toContain("Registros: 1 · Frecuencia: SABATINO");
+    expect(students.headerFooter.oddHeader).toContain("Registros: 1 · Frecuencia: SABATINO");
     const imported = readCrmWorkbook(buffer, { updatedAt: generatedAt.toISOString() });
     expect(imported.sheetName).toBe("Lista actual");
-    expect(imported.headerRow).toBe(6);
+    expect(imported.headerRow).toBe(2);
     expect(imported.counts.imported).toBe(1);
     expect(imported.records["0012345"]).toEqual({
       status: CRM_STATUS.FOLLOW_UP, observations: literalNote, updatedAt: generatedAt.toISOString(),
@@ -115,12 +126,12 @@ describe("Excel de continuidad", () => {
       scope: "list", generatedAt, list: { ...list, rows: [[...list.rows[0].slice(0, -1), notes]] },
     });
     const sheet = workbook.getWorksheet("Lista actual");
-    expect(sheet.getCell("J7").value).toBe(notes);
-    expect(sheet.getRow(7).height).toBeGreaterThan(100);
-    expect(sheet.getRow(7).height).toBeLessThanOrEqual(409);
+    expect(sheet.getCell("J3").value).toBe(notes);
+    expect(sheet.getRow(3).height).toBeGreaterThan(100);
+    expect(sheet.getRow(3).height).toBeLessThanOrEqual(409);
   });
 
-  it("fecha el título en Caracas y conserva el catálogo CRM al reabrir el libro", async () => {
+  it("fecha el libro en Caracas y conserva el catálogo CRM al reabrirlo", async () => {
     const workbook = await buildContinuityWorkbook({
       scope: "list", generatedAt: new Date("2026-12-05T02:30:00Z"), context: { frequency: "SABATINO" },
       list: { ...list, rows: [[...list.rows[0].slice(0, 8), CRM_STATUS.NO_REPLY, ""]] },
@@ -129,10 +140,10 @@ describe("Excel de continuidad", () => {
     const buffer = await workbook.xlsx.writeBuffer();
     await reopened.xlsx.load(buffer);
     const sheet = reopened.getWorksheet("Lista actual");
-    expect(sheet.getCell("A1").value).toBe("Continuidad · 2026-12-04 · SABATINO");
-    expect(reopened.title).toBe(sheet.getCell("A1").value);
-    expect(sheet.getCell("I7").value).toBe(CRM_STATUS.NO_REPLY);
-    expect(sheet.getCell("J7").value).toBeNull();
+    expect(sheet.getCell("A1").value).toBe(list.title);
+    expect(reopened.title).toBe("Continuidad · 2026-12-04 · SABATINO");
+    expect(sheet.getCell("I3").value).toBe(CRM_STATUS.NO_REPLY);
+    expect(sheet.getCell("J3").value).toBeNull();
     const source = reopened.getWorksheet("Opciones CRM");
     expect(source.getCell(CRM_STATUSES.indexOf(CRM_STATUS.NO_REPLY) + 2, 1).value).toBe(CRM_STATUS.NO_REPLY);
     expect(readCrmWorkbook(buffer).records["0012345"].status).toBe(CRM_STATUS.NO_REPLY);
