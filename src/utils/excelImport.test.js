@@ -21,7 +21,7 @@ describe("importación CRM", () => {
     ]);
     const result = readCrmWorkbook(buffer, { updatedAt });
     expect(result.headerRow).toBe(5);
-    expect(result.records["12345678"]).toEqual({ status: "En Gestión", motive: "Horarios", notes: "Nota sintética", updatedAt });
+    expect(result.records["12345678"]).toEqual({ status: "En seguimiento", observations: "Horarios\n\nNota sintética", updatedAt });
   });
 
   it("admite el formato legacy y no borra campos existentes por celdas vacías", () => {
@@ -31,7 +31,7 @@ describe("importación CRM", () => {
       [12345678, "", "", "Seguimiento actualizado"],
     ]]]);
     const result = readCrmWorkbook(buffer, { existingRecords, updatedAt });
-    expect(result.records["12345678"]).toEqual({ status: "En Gestión", motive: "Trabajo", notes: "Seguimiento actualizado", updatedAt });
+    expect(result.records["12345678"]).toEqual({ status: "En seguimiento", observations: "Trabajo\n\nNota anterior\n\nSeguimiento actualizado", updatedAt });
     expect(existingRecords["12345678"].notes).toBe("Nota anterior");
     expect(result.counts.imported).toBe(1);
     const second = readCrmWorkbook(buffer, { existingRecords: result.records, updatedAt: "otra fecha" });
@@ -51,9 +51,9 @@ describe("importación CRM", () => {
     ]]]);
     const result = readCrmWorkbook(buffer, { existingRecords, updatedAt });
     expect(result.counts).toEqual({ read: 5, imported: 2, unchanged: 0, skipped: 1, invalid: 2, duplicates: 1 });
-    expect(result.records["10001"]).toEqual(existingRecords["10001"]);
+    expect(result.records["10001"]).toEqual({ status: "Reinscrito", observations: "Conservar" });
     expect(result.records["10002"]).toBeUndefined();
-    expect(result.records["10003"]).toEqual({ status: "Pérdida Definitiva", motive: "Trabajo", notes: "Última actualización", updatedAt });
+    expect(result.records["10003"]).toEqual({ status: "No se va a inscribir", observations: "Trabajo\n\nÚltima actualización", updatedAt });
     expect(result.issues.map((issue) => issue.row)).toEqual([2, 3, 5]);
   });
 
@@ -68,6 +68,43 @@ describe("importación CRM", () => {
     expect(result.counts.invalid).toBe(1);
     expect(result.records).toEqual({});
     expect(result.issues[0].code).toBe("formula_or_error");
+  });
+
+  it("acepta Estado CRM y Observaciones, reemplaza el texto explícito y conserva datos ante celdas vacías", () => {
+    const existingRecords = {
+      "10001": { status: "En Gestión", motive: "Trabajo", notes: "Dato antiguo", updatedAt: "anterior" },
+      "10002": { status: "Rescatado", observations: "Conservar completo", updatedAt: "anterior" },
+      "10003": { status: "Pendiente", observations: "Conservar al actualizar estado", updatedAt: "anterior" },
+    };
+    const buffer = makeWorkbook([["Lista actual", [
+      ["Nombre completo", "Cédula", "Estado CRM", "Observaciones"],
+      ["Persona sintética A", "10001", "confirmo reinscripcion", "Observación corregida\nSegundo párrafo"],
+      ["Persona sintética B", "10002", "", ""],
+      ["Persona sintética C", "10003", "Contactado, sin respuesta", ""],
+      ["Persona sintética D", "10004", "Reinscrito", '=Texto literal, no fórmula'],
+    ]]]);
+    const result = readCrmWorkbook(buffer, { existingRecords, updatedAt });
+    expect(result.counts).toEqual({ read: 4, imported: 3, unchanged: 0, skipped: 1, invalid: 0, duplicates: 0 });
+    expect(result.records["10001"]).toEqual({ status: "Va a realizar el proceso de inscripción", observations: "Observación corregida\nSegundo párrafo", updatedAt });
+    expect(result.records["10002"]).toEqual({ status: "Reinscrito", observations: "Conservar completo", updatedAt: "anterior" });
+    expect(result.records["10003"]).toEqual({ status: "No contestó", observations: "Conservar al actualizar estado", updatedAt });
+    expect(result.records["10004"]).toEqual({ status: "Reinscrito", observations: '=Texto literal, no fórmula', updatedAt });
+    expect(result.records["10001"]).not.toHaveProperty("motive");
+    expect(result.records["10001"]).not.toHaveProperty("notes");
+    expect(existingRecords["10001"].notes).toBe("Dato antiguo");
+    const second = readCrmWorkbook(buffer, { existingRecords: result.records, updatedAt: "otra fecha" });
+    expect(second.counts.unchanged).toBe(3);
+    expect(second.counts.imported).toBe(0);
+    expect(second.records).toEqual(result.records);
+  });
+
+  it("da prioridad a Observaciones no vacía si un archivo también contiene las columnas antiguas", () => {
+    const buffer = makeWorkbook([["CRM", [
+      ["Cédula", "Estado CRM", "Observaciones", "Motivo", "Notas"],
+      ["10001", "En seguimiento", "Texto unificado revisado", "Motivo anterior", "Nota anterior"],
+    ]]]);
+    const result = readCrmWorkbook(buffer, { updatedAt });
+    expect(result.records["10001"]).toEqual({ status: "En seguimiento", observations: "Texto unificado revisado", updatedAt });
   });
 
   it("explica la ausencia o ambigüedad de encabezados en lugar de simular una importación correcta", () => {

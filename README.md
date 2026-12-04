@@ -30,26 +30,40 @@ npm run preview
 
 ## Uso del Excel
 
-La descarga respeta la selección **Indicadores + lista actual**, **Solo indicadores** o **Solo lista actual**. Los indicadores describen el análisis completo; la lista respeta los filtros de la pantalla.
+La descarga respeta la selección **Indicadores + lista de estudiantes**, **Solo indicadores** o **Solo lista actual**. Los indicadores describen el análisis completo; la lista respeta los filtros de la pantalla.
 
 El libro incluye, según la selección:
 
-- **Indicadores:** resumen y detalle con la paleta institucional azul y roja.
-- **Fuga por nivel, horario y frecuencia:** desglose con valores numéricos y porcentajes editables.
+- **Indicadores:** resumen de estudiantes inscritos en ambos períodos, reinscritos y perdidos; tabla de Indicador, Valor y Detalle, sin columna Área. Los colores azul, rojo y fondos suaves siguen el diseño del reporte HTML.
+- **Fuga por nivel, horario y frecuencia:** desglose con valores numéricos y porcentajes editables; énfasis rojo en las pérdidas y tasas de fuga.
 - **Calidad de datos:** advertencias del análisis.
 - **Lista actual:** estudiantes de la vista seleccionada y, cuando corresponde, campos del CRM.
+
+El nombre del archivo incluye la fecha de Caracas y su frecuencia. Si contiene varias, indica `Varias_frecuencias`; el encabezado detalla cuáles. La lista conserva sus filtros y los indicadores abarcan todo el análisis.
 
 Los encabezados incluyen filtros y quedan inmovilizados. Las cédulas y teléfonos se guardan como texto para conservar ceros iniciales y prefijos. Los porcentajes se guardan como valores numéricos con formato de porcentaje.
 
 ### Editar y volver a importar el seguimiento
 
-1. Seleccionar **Deserciones / Fugas** y descargar el Excel con la lista.
-2. Editar las columnas **Estatus CRM**, **Motivo CRM** y **Notas CRM** de **Lista actual**.
+1. Seleccionar **Estudiantes por contactar y dar seguimiento** y descargar el Excel con la lista.
+2. Editar el desplegable **Estado CRM** y la columna **Observaciones** de **Lista actual**.
 3. Guardar el `.xlsx` y usar **Importar CRM** en el mismo análisis.
 
-El importador encuentra la tabla aunque haya otras hojas o títulos antes del encabezado. También acepta los nombres de columnas del formato anterior. Las celdas vacías conservan el seguimiento existente; para borrar un campo, hacerlo desde el editor CRM de la aplicación. Los estados permitidos son Pendiente, En Gestión, Rescatado y Pérdida Definitiva. La pantalla informa filas modificadas, sin cambios, omitidas, inválidas y duplicadas.
+El importador encuentra la tabla aunque haya otras hojas o títulos antes del encabezado. También acepta los nombres de columnas del formato anterior. Las celdas vacías conservan el seguimiento existente; para borrar un campo, hacerlo desde el editor CRM de la aplicación. El catálogo de estados es único para la página, el Excel y la importación. La pantalla informa filas modificadas, sin cambios, omitidas, inválidas y duplicadas.
+
+La lista de contacto tiene este orden: Nombre completo, Cédula, Categoría, Nivel, Frecuencia, Horario, Email, Teléfono, Estado CRM y Observaciones. El estado se puede cambiar directamente en la tabla de la página. El editor de Observaciones reúne los antiguos Motivo y Notas sin descartar su texto. Las etiquetas antiguas reconocidas se migran; las desconocidas permanecen visibles para revisión y no se cuentan como gestiones resueltas.
+
+El catálogo retoma las opciones de seguimiento habituales: **No contestó**, **Interesado**, **Va a realizar el proceso de inscripción**, **No se va a inscribir**, **Próximo proceso de inscripción**, **Niveles superiores** y **No está interesado**. Se completa con **Pendiente de contacto**, **En seguimiento** y **Reinscrito** para conservar el flujo de la aplicación. La importación reconoce variantes antiguas de ortografía y nombres.
+
+El CRM registra el seguimiento. Cambiar una respuesta o una intención de inscripción no altera los indicadores académicos calculados desde los PDF. **Va a realizar el proceso de inscripción** expresa intención; sólo **Reinscrito** cuenta como reinscripción registrada en CRM. **Niveles superiores** es una etiqueta de contexto y no demuestra contacto ni matrícula.
 
 Las fórmulas en columnas CRM se rechazan; si un valor proviene de una fórmula, pegarlo como valor antes de importar. El programa no ejecuta fórmulas del archivo.
+
+### Trabajar en Google Sheets
+
+El `.xlsx` puede subirse a Drive y convertirse con **Archivo → Guardar como Hojas de cálculo de Google**. El desplegable utiliza una validación de lista con un rango llamado `ESTADOS_CRM`, respaldado por la hoja oculta **Opciones CRM**. No requiere conectar la aplicación con una cuenta de Google. Al descargar de nuevo como Excel, el seguimiento puede reimportarse en la aplicación.
+
+La escritura y reapertura de la validación se verifican en las pruebas del XLSX. La conversión nativa en Google Sheets debe comprobarse en el archivo convertido; no se promete una reproducción idéntica de todo el formato. Las referencias de Google describen [la conversión de Excel](https://support.google.com/docs/answer/9331167) y [los desplegables basados en rangos](https://support.google.com/docs/answer/186103).
 
 ## Reportes y almacenamiento
 

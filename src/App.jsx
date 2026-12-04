@@ -10,8 +10,12 @@ import React, {
 } from "react";
 
 import { saveAs } from "file-saver";
-import { getExportDate, loadPdfMake } from "./utils/exportClients";
+import { getExportDate, getExcelFileName, loadPdfMake } from "./utils/exportClients";
 import { buildDropoutFrequencyRows } from "./utils/continuityExportData";
+import {
+  CRM_STATUS, CRM_STATUSES, getCrmStatus, getCrmObservations,
+  getCrmMetrics, migrateCrmRecord, migrateCrmRecords, normalizeCrmStatus,
+} from "./utils/crm";
 
 import {
   BarChart,
@@ -69,6 +73,7 @@ import {
   normalizeCategory,
   normalizeLevel,
   normalizeScheduleBlock,
+  normalizeFrequencyFamily,
   CONTINUIDAD_RULES_VERSION,
 } from "./utils/continuidad";
 
@@ -91,6 +96,12 @@ import {
 
 const panelLoading = <div role="status" className="p-6 text-sm text-slate-600">Cargando panel…</div>;
 
+const CrmStatusOptions = ({ value }) => (
+  <>
+    {!CRM_STATUSES.includes(value) && <option value={value}>Revisar: {value}</option>}
+    {CRM_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+  </>
+);
 
 /* =========================================================
    CONSTANTES VISUALES
@@ -138,7 +149,7 @@ const HORARIO_COLORS = [
 
 const TABLE_VIEW_LABELS = {
   desercion:
-    "Deserciones / Fugas",
+    "Estudiantes por contactar y dar seguimiento",
 
   nuevosL01:
     "Ingresos Nivel 01",
@@ -165,7 +176,7 @@ const TABLE_VIEW_LABELS = {
 
 const EXPORT_SCOPE_LABELS = {
   combined:
-    "Indicadores + lista actual",
+    "Indicadores + lista de estudiantes",
 
   indicators:
     "Solo indicadores",
@@ -1859,7 +1870,7 @@ const loadCrmFromStorage = (
       typeof parsed ===
         "object"
     )
-      ? parsed
+      ? migrateCrmRecords(parsed)
       : {};
   } catch (error) {
     console.warn(
@@ -2575,116 +2586,53 @@ const DashboardContinuidad = () => {
      CRM
      ======================================================= */
 
-  const contactedCount =
-    dropouts.filter(
-      (student) => {
-        const crm =
-          crmData[
-            student.idNorm
-          ];
+  const {
+    contactedCount, reenrolledCount: rescuedCount, winBackRate, unknownCount,
+  } = useMemo(() => getCrmMetrics(dropouts, crmData), [dropouts, crmData]);
 
-        return (
-          crm?.status &&
-          crm.status !==
-            "Pendiente"
-        );
-      }
-    ).length;
-
-
-  const rescuedCount =
-    dropouts.filter(
-      (student) =>
-        crmData[
-          student.idNorm
-        ]?.status ===
-        "Rescatado"
-    ).length;
-
-
-  const winBackRate =
-    contactedCount > 0
-      ? Math.round(
-          (
-            rescuedCount /
-            contactedCount
-          ) *
-            100
-        )
-      : null;
-
-
-  const saveCrmData = (
-    event
-  ) => {
-    event.preventDefault();
-
-    if (
-      !crmModal.student
-    ) {
-      return;
-    }
-
-    const formData =
-      new FormData(
-        event.target
-      );
-
-    const studentKey =
-      crmModal
-        .student
-        .idNorm ||
-      normalizeStudentId(
-        crmModal
-          .student
-          .id
-      );
-
-
+  const persistCrmRecord = (student, changes) => {
+    const studentKey = student.idNorm || normalizeStudentId(student.id);
     const next = {
       ...crmData,
-      [studentKey]: {
-        status: formData.get("status"),
-        motive: formData.get("motive"),
-        notes: formData.get("notes"),
-        updatedAt: new Date().toISOString(),
-      },
+      [studentKey]: migrateCrmRecord({
+        ...crmData[studentKey], ...changes, updatedAt: new Date().toISOString(),
+      }),
     };
     setCrmData(next);
     if (!saveCrmToStorage(analysisStorageKey, next)) {
       setErrorMsg("El seguimiento se actualizó en esta sesión, pero el navegador no pudo guardarlo. Descarga el Excel antes de cerrar o recargar la página.");
     }
-
-    setCrmModal({
-      isOpen:
-        false,
-
-      student:
-        null,
-    });
   };
 
+  const updateCrmStatus = (student, value) => {
+    const status = normalizeCrmStatus(value);
+    if (status) persistCrmRecord(student, { status });
+  };
 
-  const getCrmStatusColor = (
-    status
-  ) => {
-    switch (
-      status
-    ) {
-      case "Rescatado":
-        return "bg-emerald-100 text-emerald-800 border-emerald-200";
-
-      case "En Gestión":
-        return "bg-blue-100 text-blue-800 border-blue-200";
-
-      case "Pérdida Definitiva":
-        return "bg-red-100 text-red-800 border-red-200";
-
-      default:
-        return "bg-slate-100 text-slate-600 border-slate-200";
+  const saveCrmData = (event) => {
+    event.preventDefault();
+    if (!crmModal.student) return;
+    const formData = new FormData(event.target);
+    const status = normalizeCrmStatus(formData.get("status"));
+    if (!status) {
+      setErrorMsg("Selecciona un estado CRM de la lista para guardar el seguimiento.");
+      return;
     }
+    persistCrmRecord(crmModal.student, {
+      status, observations: String(formData.get("observations") ?? "").trim(),
+    });
+    setCrmModal({ isOpen: false, student: null });
   };
 
+  const getCrmStatusColor = (status) => {
+    if (status === CRM_STATUS.REENROLLED) return "bg-emerald-100 text-emerald-800 border-emerald-200";
+    if ([CRM_STATUS.NOT_CONTINUING, CRM_STATUS.NOT_INTERESTED].includes(status)) return "bg-red-100 text-red-800 border-red-200";
+    if (status === CRM_STATUS.INTENDS_TO_ENROLL) return "bg-teal-100 text-teal-800 border-teal-200";
+    if ([CRM_STATUS.FOLLOW_UP, CRM_STATUS.INTERESTED].includes(status)) return "bg-blue-100 text-blue-800 border-blue-200";
+    if ([CRM_STATUS.NO_REPLY, CRM_STATUS.NEXT_ENROLLMENT].includes(status)) return "bg-amber-100 text-amber-800 border-amber-200";
+    if (status === CRM_STATUS.HIGHER_LEVELS) return "bg-violet-100 text-violet-800 border-violet-200";
+    return "bg-slate-100 text-slate-600 border-slate-200";
+  };
 
   /* =======================================================
      FUENTE DE TABLA
@@ -3313,127 +3261,23 @@ const DashboardContinuidad = () => {
 
   const getListExportColumns = () => {
     const common = [
-      {
-        label:
-          "Estudiante",
-
-        value:
-          (student) =>
-            student.name,
-      },
-
-      {
-        label:
-          "Cédula",
-
-        value:
-          (student) =>
-            student.id,
-      },
-
-      {
-        label:
-          "Categoría",
-
-        value:
-          (student) =>
-            student.category,
-      },
-
-      {
-        label:
-          "Nivel",
-
-        value:
-          (student) =>
-            student.levelNorm,
-      },
+      { label: "Nombre completo", value: (student) => student.name },
+      { label: "Cédula", value: (student) => student.id },
+      { label: "Categoría", value: (student) => student.category },
+      { label: "Nivel", value: (student) => student.levelNorm },
     ];
 
-
-    if (
-      tableView ===
-      "desercion"
-    ) {
+    if (tableView === "desercion") {
       return [
-        {
-          label:
-            "Estatus CRM",
-
-          value:
-            (student) =>
-              crmData[
-                student.idNorm
-              ]?.status ||
-              "Pendiente",
-        },
-
         ...common,
-
-        {
-          label:
-            "Frecuencia",
-
-          value:
-            (student) =>
-              student.frequencyNorm,
-        },
-
-        {
-          label:
-            "Horario",
-
-          value:
-            (student) =>
-              student.scheduleBlock,
-        },
-
-        {
-          label:
-            "Email",
-
-          value:
-            (student) =>
-              student.email ||
-              "",
-        },
-
-        {
-          label:
-            "Teléfono",
-
-          value:
-            (student) =>
-              student.phone ||
-              "",
-        },
-
-        {
-          label:
-            "Motivo CRM",
-
-          value:
-            (student) =>
-              crmData[
-                student.idNorm
-              ]?.motive ||
-              "",
-        },
-
-        {
-          label:
-            "Notas CRM",
-
-          value:
-            (student) =>
-              crmData[
-                student.idNorm
-              ]?.notes ||
-              "",
-        },
+        { label: "Frecuencia", value: (student) => student.frequencyNorm },
+        { label: "Horario", value: (student) => student.scheduleBlock },
+        { label: "Email", value: (student) => student.email || "" },
+        { label: "Teléfono", value: (student) => student.phone || "" },
+        { label: "Estado CRM", value: (student) => getCrmStatus(crmData[student.idNorm]) },
+        { label: "Observaciones", value: (student) => getCrmObservations(crmData[student.idNorm]) },
       ];
     }
-
 
     if (
       tableView ===
@@ -3520,7 +3364,7 @@ const DashboardContinuidad = () => {
       return [
         {
           label:
-            "Estudiante",
+            "Nombre completo",
 
           value:
             (student) =>
@@ -3651,9 +3495,10 @@ const DashboardContinuidad = () => {
   };
 
 
+  const listColumns = getListExportColumns();
+
   const getListExportTable = () => {
-    const columns =
-      getListExportColumns();
+    const columns = listColumns;
 
     return {
       headers:
@@ -3684,13 +3529,13 @@ const DashboardContinuidad = () => {
 
   const getIndicatorRows = () => [
     [
-      "Total período anterior",
+      "Estudiantes inscritos período anterior",
       stats.oldTotal,
       "",
     ],
 
     [
-      "Total período nuevo",
+      "Estudiantes inscritos período nuevo",
       stats.newTotal,
       "",
     ],
@@ -3702,13 +3547,13 @@ const DashboardContinuidad = () => {
     ],
 
     [
-      "Total reinscritos",
+      "Estudiantes reinscritos",
       stats.reenrolled,
       `${Math.round(stats.reenrolledPct)}%`,
     ],
 
     [
-      "Total pérdida",
+      "Estudiantes perdidos",
       stats.lost,
       `${Math.round(stats.lostPct)}%`,
     ],
@@ -3902,6 +3747,14 @@ const DashboardContinuidad = () => {
       } catch {
         // El contexto del reporte es opcional; no impide exportar los datos.
       }
+      const generatedAt = new Date();
+      const frequencies = exportScope === "list"
+        ? (selectedFrecuencia !== "All" ? [selectedFrecuencia] : [...new Set(filteredData.map((student) => student.frequencyNorm).filter(Boolean))])
+        : [...new Set([...(analysisData.oldStudents || []), ...(analysisData.newStudents || [])]
+          .map((student) => normalizeFrequencyFamily(student.frequencyBase || student.frequencyNorm || student.frequency || "")))];
+      frequencies.sort((left, right) => (FREQUENCY_ORDER.indexOf(left) < 0 ? Infinity : FREQUENCY_ORDER.indexOf(left))
+        - (FREQUENCY_ORDER.indexOf(right) < 0 ? Infinity : FREQUENCY_ORDER.indexOf(right)) || left.localeCompare(right, "es"));
+      const fileName = getExcelFileName(frequencies, generatedAt);
       const workbook = await buildContinuityWorkbook({
         indicatorRows: getIndicatorRows(),
         dropoutLevelRows: getDropoutLevelRows(),
@@ -3914,12 +3767,13 @@ const DashboardContinuidad = () => {
           filterDescription: getFilterDescription(),
         },
         scope: exportScope,
-        context,
+        generatedAt,
+        context: { ...context, frequency: frequencies.join(" · ") || "Sin frecuencia", fileName },
       });
       const buffer = await workbook.xlsx.writeBuffer();
       saveAs(new Blob([buffer], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      }), `Continuidad_${getExportDate()}.xlsx`);
+      }), fileName);
       setExportMessage("Excel generado con los indicadores y la selección solicitada.");
     } catch (error) {
       setErrorMsg(error?.message || "No se pudo generar el archivo Excel.");
@@ -5716,7 +5570,7 @@ const DashboardContinuidad = () => {
 
                 <option value="combined">
 
-                  Indicadores + lista actual
+                  Indicadores + lista de estudiantes
 
                 </option>
 
@@ -6229,7 +6083,7 @@ const DashboardContinuidad = () => {
 
             <p className="text-sm font-semibold text-slate-500">
 
-              Tasa Éxito Rescate
+              Reinscripción registrada en CRM
 
             </p>
 
@@ -6253,9 +6107,11 @@ const DashboardContinuidad = () => {
               {contactedCount ===
               0
                 ? "Sin contactos registrados"
-                : `${rescuedCount} de ${contactedCount} contactados`}
+                : `${rescuedCount} reinscritos de ${contactedCount} con gestión registrada`}
 
             </p>
+
+            {unknownCount > 0 && <p className="mt-2 text-xs text-amber-700">{unknownCount} estado(s) antiguo(s) requieren revisión antes de contar la gestión.</p>}
 
           </div>
 
@@ -7220,442 +7076,73 @@ const DashboardContinuidad = () => {
         <div className="overflow-x-auto">
 
           <table className="w-full text-left whitespace-nowrap">
-
-            <thead>
-
-              <tr className="bg-slate-50 text-xs uppercase text-slate-500">
-
-
-                {tableView ===
-                  "desercion" && (
-
-                  <th className="p-4">
-
-                    Estatus CRM
-
-                  </th>
-
-                )}
-
-
-                <th className="p-4">
-
-                  Estudiante
-
-                </th>
-
-                <th className="p-4">
-
-                  Cédula
-
-                </th>
-
-
-                {(tableView ===
-                  "transNinosJovenes" ||
-                  tableView ===
-                    "transNinosAdultos" ||
-                  tableView ===
-                    "transJovenesAdultos") ? (
-
-                  <>
-
-                    <th className="p-4">
-
-                      Categoría Anterior
-
-                    </th>
-
-                    <th className="p-4">
-
-                      Categoría Nueva
-
-                    </th>
-
-                  </>
-
-                ) : (
-
-                  <th className="p-4">
-
-                    Categoría
-
-                  </th>
-
-                )}
-
-
-                <th className="p-4">
-
-                  Nivel
-
-                </th>
-
-
-                {tableView ===
-                  "cambios" ? (
-
-                  <>
-
-                    <th className="p-4">
-
-                      Frecuencia Anterior
-
-                    </th>
-
-                    <th className="p-4">
-
-                      Cambio
-
-                    </th>
-
-                    <th className="p-4">
-
-                      Frecuencia Nueva
-
-                    </th>
-
-                  </>
-
-                ) : (
-
-                  <th className="p-4">
-
-                    Frecuencia
-
-                  </th>
-
-                )}
-
-
-                <th className="p-4">
-
-                  Horario
-
-                </th>
-
-                <th className="p-4">
-
-                  Email
-
-                </th>
-
-                <th className="p-4">
-
-                  Teléfono
-
-                </th>
-
-
-                <th className="p-4">
-
-                  Contacto
-
-                </th>
-
-
-                {tableView ===
-                  "desercion" && (
-
-                  <th className="p-4">
-
-                    Acción CRM
-
-                  </th>
-
-                )}
-
+            <thead style={{ background: "linear-gradient(110deg, #09458A, #155EA8)" }}>
+              <tr className="text-xs uppercase text-white">
+                {listColumns.map((column) => <th key={column.label} scope="col" className="p-4">{column.label}</th>)}
               </tr>
-
             </thead>
-
-
             <tbody className="divide-y divide-slate-100 text-sm">
-
-              {filteredData.map(
-                (student) => {
-
-                  const crm =
-                    crmData[
-                      student.idNorm
-                    ] || {
-                      status:
-                        "Pendiente",
-                    };
-
-
-                  const whatsapp =
-                    normalizeWhatsAppPhone(
-                      student.phone
-                    );
-
-
-                  return (
-
-                    <tr
-                      key={`${student.idNorm}-${tableView}`}
-                      className="hover:bg-slate-50"
-                    >
-
-
-                      {tableView ===
-                        "desercion" && (
-
-                        <td className="p-4">
-
-                          <span
-                            className={`px-3 py-1 rounded-full text-xs font-bold border ${getCrmStatusColor(
-                              crm.status
-                            )}`}
+              {filteredData.map((student) => {
+                const crm = crmData[student.idNorm];
+                const status = getCrmStatus(crm);
+                const whatsapp = normalizeWhatsAppPhone(student.phone);
+                return (
+                  <tr key={`${student.idNorm}-${tableView}`} className="even:bg-blue-50/30 hover:bg-slate-50">
+                    {listColumns.map((column) => {
+                      const value = column.value(student);
+                      if (column.label === "Estado CRM") {
+                        return <td key={column.label} className="p-4">
+                          <select
+                            aria-label={`Estado CRM de ${student.name}`}
+                            title={status}
+                            disabled={exportBusy === "crm"}
+                            value={status}
+                            onChange={(event) => updateCrmStatus(student, event.target.value)}
+                            className={`max-w-64 rounded-lg border px-3 py-2 text-xs font-semibold ${getCrmStatusColor(status)}`}
                           >
-
-                            {crm.status}
-
-                          </span>
-
-                        </td>
-
-                      )}
-
-
-                      <td className="p-4 font-bold text-slate-800">
-
-                        {student.name}
-
-                      </td>
-
-
-                      <td className="p-4 font-mono text-xs text-slate-500">
-
-                        {student.id}
-
-                      </td>
-
-
-                      {(tableView ===
-                        "transNinosJovenes" ||
-                        tableView ===
-                          "transNinosAdultos" ||
-                        tableView ===
-                          "transJovenesAdultos") ? (
-
-                        <>
-
-                          <td className="p-4">
-
-                            {student.oldCategory}
-
-                          </td>
-
-                          <td className="p-4 font-semibold text-blue-600">
-
-                            {student.newCategory ||
-                              student.category}
-
-                          </td>
-
-                        </>
-
-                      ) : (
-
-                        <td className="p-4">
-
-                          {student.category}
-
-                        </td>
-
-                      )}
-
-
-                      <td className="p-4">
-
-                        <span className="bg-slate-100 px-2 py-1 rounded text-xs font-bold">
-
-                          {student.levelNorm}
-
-                        </span>
-
-                      </td>
-
-
-                      {tableView ===
-                        "cambios" ? (
-
-                        <>
-
-                          <td className="p-4 text-slate-600">
-
-                            {student.oldFrequency ||
-                              "N/A"}
-
-                          </td>
-
-
-                          <td className="p-4">
-
-                            <span className="inline-flex items-center gap-2 font-semibold text-amber-700">
-
-                              {student.oldFrequency ||
-                                "N/A"}
-
-                              <ArrowRight className="h-4 w-4" />
-
-                              {student.newFrequency ||
-                                student.frequencyNorm}
-
-                            </span>
-
-                          </td>
-
-
-                          <td className="p-4 text-blue-600 font-semibold">
-
-                            {student.newFrequency ||
-                              student.frequencyNorm}
-
-                          </td>
-
-                        </>
-
-                      ) : (
-
-                        <td className="p-4">
-
-                          {student.frequencyNorm}
-
-                        </td>
-
-                      )}
-
-
-                      <td className="p-4">
-
-                        {student.scheduleBlock}
-
-                      </td>
-
-
-                      <td className="p-4 text-slate-500">
-
-                        {student.email ||
-                          "N/A"}
-
-                      </td>
-
-
-                      <td className="p-4">
-
-                        {student.phone ||
-                          "N/A"}
-
-                      </td>
-
-
-                      <td className="p-4">
-
-                        {student.phone ? (
-
-                          <div className="flex gap-2">
-
-                            {whatsapp && (
-
-                              <a
-                                href={`https://wa.me/${whatsapp}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="p-2 bg-green-100 text-green-600 rounded-lg"
-                                title="WhatsApp"
-                              >
-
-                                <MessageCircle className="h-4 w-4" />
-
-                              </a>
-
-                            )}
-
-
-                            <a
-                              href={`tel:${student.phone}`}
-                              className="p-2 bg-blue-100 text-blue-600 rounded-lg"
-                              title="Llamar"
-                            >
-
-                              <Phone className="h-4 w-4" />
-
-                            </a>
-
-                          </div>
-
-                        ) : (
-
-                          <span className="text-slate-400">
-
-                            N/A
-
-                          </span>
-
-                        )}
-
-                      </td>
-
-
-                      {tableView ===
-                        "desercion" && (
-
-                        <td className="p-4">
-
+                            <CrmStatusOptions value={status} />
+                          </select>
+                        </td>;
+                      }
+                      if (column.label === "Observaciones") {
+                        return <td key={column.label} className="p-4 min-w-72 max-w-96 whitespace-normal">
+                          <p className="whitespace-pre-wrap break-words text-slate-600">{value || "Sin observaciones"}</p>
                           <button
                             type="button"
-                            onClick={() =>
-                              setCrmModal({
-                                isOpen:
-                                  true,
-
-                                student,
-                              })
-                            }
-                            className="bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs flex items-center gap-2"
+                            disabled={exportBusy === "crm"}
+                            onClick={() => setCrmModal({ isOpen: true, student })}
+                            aria-label={`Editar observaciones de ${student.name}`}
+                            className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700"
                           >
-
-                            <Edit3 className="h-3 w-3" />
-
-                            Gestionar
-
+                            <Edit3 className="h-3 w-3" /> Editar observaciones
                           </button>
-
-                        </td>
-
-                      )}
-
-                    </tr>
-
-                  );
-
-                }
-              )}
-
-
-              {!filteredData.length && (
-
-                <tr>
-
-                  <td
-                    colSpan={
-                      14
-                    }
-                    className="p-8 text-center text-slate-400"
-                  >
-
-                    No hay registros que coincidan con los filtros seleccionados.
-
-                  </td>
-
-                </tr>
-
-              )}
-
+                        </td>;
+                      }
+                      if (column.label === "Teléfono") {
+                        return <td key={column.label} className="p-4">
+                          <div className="flex items-center gap-2">
+                            <span>{value || "N/A"}</span>
+                            {whatsapp && <a href={`https://wa.me/${whatsapp}`} target="_blank" rel="noreferrer" className="rounded-lg bg-green-100 p-2 text-green-700" aria-label={`WhatsApp de ${student.name}`}><MessageCircle className="h-4 w-4" /></a>}
+                            {student.phone && <a href={`tel:${student.phone}`} className="rounded-lg bg-blue-100 p-2 text-blue-700" aria-label={`Llamar a ${student.name}`}><Phone className="h-4 w-4" /></a>}
+                          </div>
+                        </td>;
+                      }
+                      if (column.label === "Nombre completo") {
+                        return <td key={column.label} className="p-4 min-w-52 max-w-72 whitespace-normal font-bold text-slate-800">{value}</td>;
+                      }
+                      if (column.label === "Cédula") {
+                        return <td key={column.label} className="p-4 font-mono text-xs text-slate-500">{value}</td>;
+                      }
+                      if (column.label.startsWith("Nivel")) {
+                        return <td key={column.label} className="p-4"><span className="rounded bg-slate-100 px-2 py-1 text-xs font-bold">{value}</span></td>;
+                      }
+                      return <td key={column.label} className="p-4 text-slate-600">{value || "N/A"}</td>;
+                    })}
+                  </tr>
+                );
+              })}
+              {!filteredData.length && <tr><td colSpan={listColumns.length} className="p-8 text-center text-slate-400">No hay registros que coincidan con los filtros seleccionados.</td></tr>}
             </tbody>
-
           </table>
 
         </div>
@@ -7667,246 +7154,58 @@ const DashboardContinuidad = () => {
           CRM MODAL
           =================================================== */}
 
-      {crmModal.isOpen &&
-        crmModal.student && (
-
+      {crmModal.isOpen && crmModal.student && (
         <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
-
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
-
-
-            <div className="p-5 border-b bg-slate-50 flex justify-between">
-
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="crm-dialog-title"
+            onKeyDown={(event) => { if (event.key === "Escape") setCrmModal({ isOpen: false, student: null }); }}
+            className="bg-white rounded-2xl shadow-xl w-full max-w-lg"
+          >
+            <div className="p-5 border-b bg-slate-50 flex justify-between rounded-t-2xl">
               <div>
-
-                <h3 className="font-bold">
-
-                  Gestionar Alumno
-
-                </h3>
-
-                <p className="text-xs text-slate-500">
-
-                  {crmModal.student.name}{" "}
-
-                  ({crmModal.student.id})
-
-                </p>
-
+                <h3 id="crm-dialog-title" className="font-bold">Seguimiento del estudiante</h3>
+                <p className="text-xs text-slate-500">{crmModal.student.name} ({crmModal.student.id})</p>
               </div>
-
-
-              <button
-                type="button"
-                onClick={() =>
-                  setCrmModal({
-                    isOpen:
-                      false,
-
-                    student:
-                      null,
-                  })
-                }
-              >
-
+              <button type="button" aria-label="Cerrar seguimiento" onClick={() => setCrmModal({ isOpen: false, student: null })}>
                 <XCircle className="h-6 w-6 text-slate-400" />
-
               </button>
-
             </div>
-
-
-            <form
-              onSubmit={
-                saveCrmData
-              }
-              className="p-5 space-y-4"
-            >
-
-
+            <form onSubmit={saveCrmData} className="p-5 space-y-4">
               <div>
-
-                <label className="block text-xs font-bold mb-1">
-
-                  Estatus del Rescate
-
-                </label>
-
+                <label htmlFor="crm-status" className="block text-xs font-bold mb-1">Estado CRM</label>
                 <select
+                  id="crm-status"
                   name="status"
-                  defaultValue={
-                    crmData[
-                      crmModal
-                        .student
-                        .idNorm
-                    ]?.status ||
-                    "Pendiente"
-                  }
+                  disabled={exportBusy === "crm"}
+                  autoFocus
+                  defaultValue={getCrmStatus(crmData[crmModal.student.idNorm])}
                   className="w-full border rounded-lg p-2.5 text-sm"
                 >
-
-                  <option value="Pendiente">
-
-                    Pendiente
-
-                  </option>
-
-                  <option value="En Gestión">
-
-                    En Gestión
-
-                  </option>
-
-                  <option value="Rescatado">
-
-                    Rescatado
-
-                  </option>
-
-                  <option value="Pérdida Definitiva">
-
-                    Pérdida Definitiva
-
-                  </option>
-
+                  <CrmStatusOptions value={getCrmStatus(crmData[crmModal.student.idNorm])} />
                 </select>
-
               </div>
-
-
               <div>
-
-                <label className="block text-xs font-bold mb-1">
-
-                  Motivo Principal
-
-                </label>
-
-                <select
-                  name="motive"
-                  defaultValue={
-                    crmData[
-                      crmModal
-                        .student
-                        .idNorm
-                    ]?.motive ||
-                    ""
-                  }
-                  className="w-full border rounded-lg p-2.5 text-sm"
-                >
-
-                  <option value="">
-
-                    Seleccione...
-
-                  </option>
-
-                  <option value="Económico">
-
-                    Económico / Presupuesto
-
-                  </option>
-
-                  <option value="Horario Incompatible">
-
-                    Horario Incompatible
-
-                  </option>
-
-                  <option value="Viaje / Mudanza">
-
-                    Viaje / Mudanza
-
-                  </option>
-
-                  <option value="Calidad Académica">
-
-                    Descontento Académico
-
-                  </option>
-
-                  <option value="Salud">
-
-                    Salud / Motivos Personales
-
-                  </option>
-
-                  <option value="Otro">
-
-                    Otro
-
-                  </option>
-
-                </select>
-
-              </div>
-
-
-              <div>
-
-                <label className="block text-xs font-bold mb-1">
-
-                  Notas
-
-                </label>
-
+                <label htmlFor="crm-observations" className="block text-xs font-bold mb-1">Observaciones</label>
                 <textarea
-                  name="notes"
-                  rows={
-                    4
-                  }
-                  defaultValue={
-                    crmData[
-                      crmModal
-                        .student
-                        .idNorm
-                    ]?.notes ||
-                    ""
-                  }
-                  className="w-full border rounded-lg p-2 text-sm"
+                  id="crm-observations"
+                  name="observations"
+                  disabled={exportBusy === "crm"}
+                  rows={5}
+                  defaultValue={getCrmObservations(crmData[crmModal.student.idNorm])}
+                  placeholder="Registra la respuesta, el motivo y el próximo paso de seguimiento."
+                  className="w-full border rounded-lg p-2.5 text-sm"
                 />
-
               </div>
-
-
+              <p className="text-xs text-slate-500">El seguimiento CRM no modifica los indicadores calculados a partir de los PDF.</p>
               <div className="flex justify-end gap-3">
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCrmModal({
-                      isOpen:
-                        false,
-
-                      student:
-                        null,
-                    })
-                  }
-                  className="px-4 py-2 text-sm"
-                >
-
-                  Cancelar
-
-                </button>
-
-
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-sm font-bold text-white bg-blue-600 rounded-lg"
-                >
-
-                  Guardar Gestión
-
-                </button>
-
+                <button type="button" onClick={() => setCrmModal({ isOpen: false, student: null })} className="px-4 py-2 text-sm">Cancelar</button>
+                <button type="submit" disabled={exportBusy === "crm"} className="px-4 py-2 text-sm font-bold text-white bg-blue-600 rounded-lg">Guardar seguimiento</button>
               </div>
-
             </form>
-
           </div>
-
         </div>
-
       )}
 
     </div>
