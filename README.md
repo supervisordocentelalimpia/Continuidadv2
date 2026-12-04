@@ -53,9 +53,9 @@ El importador encuentra la tabla aunque haya otras hojas o títulos antes del en
 
 La lista de contacto tiene este orden: Nombre completo, Cédula, Categoría, Nivel, Frecuencia, Horario, Email, Teléfono, Estado CRM y Observaciones. El estado se puede cambiar directamente en la tabla de la página. El editor de Observaciones reúne los antiguos Motivo y Notas sin descartar su texto. Las etiquetas antiguas reconocidas se migran; las desconocidas permanecen visibles para revisión y no se cuentan como gestiones resueltas.
 
-El catálogo retoma las opciones de seguimiento habituales: **No contestó**, **Interesado**, **Va a realizar el proceso de inscripción**, **No se va a inscribir**, **Próximo proceso de inscripción**, **Niveles superiores** y **No está interesado**. Se completa con **Pendiente de contacto**, **En seguimiento** y **Reinscrito** para conservar el flujo de la aplicación. La importación reconoce variantes antiguas de ortografía y nombres.
+El catálogo está orientado al rescate y la continuidad de estudiantes: **Pendiente de contacto**, **No contestó**, **En seguimiento**, **Ya se va a inscribir**, **Ya se inscribió**, **No se va a inscribir** y **No está interesado**. La importación reconoce variantes anteriores de los mismos estados.
 
-El CRM registra el seguimiento. Cambiar una respuesta o una intención de inscripción no altera los indicadores académicos calculados desde los PDF. **Va a realizar el proceso de inscripción** expresa intención; sólo **Reinscrito** cuenta como reinscripción registrada en CRM. **Niveles superiores** es una etiqueta de contexto y no demuestra contacto ni matrícula.
+El CRM registra el seguimiento. Cambiar una respuesta o una intención de inscripción no altera los indicadores académicos calculados desde los PDF. **Ya se va a inscribir** expresa intención; sólo **Ya se inscribió** cuenta como reinscripción registrada en CRM. Los estados de captación o contexto retirados del menú se conservan para revisión si ya estaban almacenados, sin incluirlos en los conteos de gestión.
 
 Las fórmulas en columnas CRM se rechazan; si un valor proviene de una fórmula, pegarlo como valor antes de importar. El programa no ejecuta fórmulas del archivo.
 

@@ -3,14 +3,11 @@ import { normalizeStudentId } from "./continuidad.js";
 export const CRM_STATUS = Object.freeze({
   PENDING: "Pendiente de contacto",
   NO_REPLY: "No contestó",
-  INTERESTED: "Interesado",
-  INTENDS_TO_ENROLL: "Va a realizar el proceso de inscripción",
-  NEXT_ENROLLMENT: "Próximo proceso de inscripción",
   FOLLOW_UP: "En seguimiento",
-  REENROLLED: "Reinscrito",
+  INTENDS_TO_ENROLL: "Ya se va a inscribir",
+  REENROLLED: "Ya se inscribió",
   NOT_CONTINUING: "No se va a inscribir",
   NOT_INTERESTED: "No está interesado",
-  HIGHER_LEVELS: "Niveles superiores",
 });
 
 export const CRM_STATUSES = Object.freeze(Object.values(CRM_STATUS));
@@ -28,12 +25,13 @@ const STATUS_ALIASES = new Map([
   ["pendiente", CRM_STATUS.PENDING],
   ["engestion", CRM_STATUS.FOLLOW_UP],
   ["rescatado", CRM_STATUS.REENROLLED],
+  ["reinscrito", CRM_STATUS.REENROLLED],
   ["perdidadefinitiva", CRM_STATUS.NOT_CONTINUING],
   ["contactadosinrespuesta", CRM_STATUS.NO_REPLY],
   ["confirmoreinscripcion", CRM_STATUS.INTENDS_TO_ENROLL],
+  ["vaarealizarelprocesodeinscripcion", CRM_STATUS.INTENDS_TO_ENROLL],
   ["nocontinuara", CRM_STATUS.NOT_CONTINUING],
   ["nosevaninscribir", CRM_STATUS.NOT_CONTINUING],
-  ["elproximoprocesodeinscripcion", CRM_STATUS.NEXT_ENROLLMENT],
   ["nodemostrointereres", CRM_STATUS.NOT_INTERESTED],
   ["nodemostrointeres", CRM_STATUS.NOT_INTERESTED],
 ]);
@@ -91,7 +89,7 @@ export const migrateCrmRecords = (records) => Object.fromEntries(
 
 export const isCrmContacted = (record) => {
   const status = normalizeCrmStatus(statusValue(record));
-  return status !== null && status !== DEFAULT_CRM_STATUS && status !== CRM_STATUS.HIGHER_LEVELS;
+  return status !== null && status !== DEFAULT_CRM_STATUS;
 };
 export const isCrmIntendsToEnroll = (record) => normalizeCrmStatus(statusValue(record)) === CRM_STATUS.INTENDS_TO_ENROLL;
 export const isCrmReenrolled = (record) => normalizeCrmStatus(statusValue(record)) === CRM_STATUS.REENROLLED;
@@ -100,7 +98,7 @@ export const isCrmReenrolled = (record) => normalizeCrmStatus(statusValue(record
  * Follow-up metrics only. An intention is not an enrollment and changing a
  * CRM status does not alter academic continuity calculated from the PDFs.
  * Contacted means a contact attempt/progress was recorded, even without reply.
- * Higher levels is context, so it does not demonstrate a contact attempt.
+ * Retired/unknown labels remain visible for review and do not enter metrics.
  */
 export const getCrmMetrics = (students = [], records = {}) => {
   const source = asRecord(records);

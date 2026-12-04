@@ -2628,9 +2628,8 @@ const DashboardContinuidad = () => {
     if (status === CRM_STATUS.REENROLLED) return "bg-emerald-100 text-emerald-800 border-emerald-200";
     if ([CRM_STATUS.NOT_CONTINUING, CRM_STATUS.NOT_INTERESTED].includes(status)) return "bg-red-100 text-red-800 border-red-200";
     if (status === CRM_STATUS.INTENDS_TO_ENROLL) return "bg-teal-100 text-teal-800 border-teal-200";
-    if ([CRM_STATUS.FOLLOW_UP, CRM_STATUS.INTERESTED].includes(status)) return "bg-blue-100 text-blue-800 border-blue-200";
-    if ([CRM_STATUS.NO_REPLY, CRM_STATUS.NEXT_ENROLLMENT].includes(status)) return "bg-amber-100 text-amber-800 border-amber-200";
-    if (status === CRM_STATUS.HIGHER_LEVELS) return "bg-violet-100 text-violet-800 border-violet-200";
+    if (status === CRM_STATUS.FOLLOW_UP) return "bg-blue-100 text-blue-800 border-blue-200";
+    if (status === CRM_STATUS.NO_REPLY) return "bg-amber-100 text-amber-800 border-amber-200";
     return "bg-slate-100 text-slate-600 border-slate-200";
   };
 

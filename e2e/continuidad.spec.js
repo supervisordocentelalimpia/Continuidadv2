@@ -68,6 +68,10 @@ test("PDFs reales, métricas, listas, Excel con estilos y retorno del CRM", asyn
   expect(styled.definedNames.getRanges("ESTADOS_CRM").ranges).toEqual([`'Opciones CRM'!$A$2:$A$${CRM_STATUSES.length + 1}`]);
   expect(CRM_STATUSES.map((_, index) => styled.getWorksheet("Opciones CRM").getCell(index + 2, 1).value)).toEqual(CRM_STATUSES);
   expect(await page.getByLabel("Estado CRM de BETA FICTICIO").locator("option").allTextContents()).toEqual(CRM_STATUSES);
+  expect(CRM_STATUSES).toEqual([
+    "Pendiente de contacto", "No contestó", "En seguimiento", "Ya se va a inscribir",
+    "Ya se inscribió", "No se va a inscribir", "No está interesado",
+  ]);
 
   for (const [value, name] of [
     ["nuevosL01", "INGRESO FICTICIO"], ["noPresentesL02", "EXTERNO FICTICIO"], ["graduados", "EGRESO FICTICIO"],
