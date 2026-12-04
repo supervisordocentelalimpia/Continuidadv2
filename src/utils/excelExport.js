@@ -1,23 +1,28 @@
 import { CRM_STATUSES } from "./crm.js";
 
 export const CEVAZ_EXCEL_THEME = Object.freeze({
-  blueDark: "FF09458A",
-  blue: "FF155EA8",
-  redDark: "FFB41620",
-  red: "FFE61C29",
-  pastel: "FFFCF8F5",
-  ink: "FF17324D",
+  // User-supplied American Spaces guide colors. Derived pale backgrounds
+  // and a slightly darker light-blue header keep text readable on screen.
+  blueDark: "FF273591",
+  blue: "FF557DBF",
+  blueHeader: "FF4C6FB6",
+  redDark: "FFCB1334",
+  red: "FFD11947",
+  pastel: "FFF3F6FB",
+  paper: "FFF7F7F3",
+  ink: "FF25324A",
   white: "FFFFFFFF",
-  blueLight: "FFEAF0F7",
-  redLight: "FFFDE8EA",
-  border: "FFD8E1EA",
-  muted: "FF61758A",
+  blueLight: "FFEBF1FA",
+  redLight: "FFFCECEF",
+  border: "FFD6DEE9",
+  muted: "FF59667A",
 });
 
 const C = CEVAZ_EXCEL_THEME;
 const INTEGER_FORMAT = "#,##0";
 const DECIMAL_FORMAT = "#,##0.0";
 const PERCENT_FORMAT = "0.0%";
+const TABLE_HEADER_ROW = 2;
 const VALID_SCOPES = new Set(["combined", "indicators", "list"]);
 
 const normalizeLabel = (value) => String(value ?? "")
@@ -73,6 +78,19 @@ const writePercentage = (cell, value) => {
 
 const fill = (argb) => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
 
+// Solid, progressively shaded cells retain their colors when opened in Sheets.
+// Unlike an in-cell gradient, these fills do not require a gradient-capable viewer.
+const headerColor = (tone, index, count) => {
+  const start = tone === "red" ? C.redDark : C.blueDark;
+  const end = tone === "red" ? C.red : C.blueHeader;
+  const fraction = count > 1 ? index / (count - 1) : 0;
+  return "FF" + [2, 4, 6].map((position) => {
+    const from = parseInt(start.slice(position, position + 2), 16);
+    const to = parseInt(end.slice(position, position + 2), 16);
+    return Math.round(from + (to - from) * fraction).toString(16).padStart(2, "0");
+  }).join("").toUpperCase();
+};
+
 const mergedRowHeight = (value, widths, minimum, fontSize = 10) => {
   const capacity = Math.max(12, widths.reduce((sum, width) => sum + width, 0) - 4) * 10 / fontSize;
   const lines = String(value ?? "").split(/\r?\n/)
@@ -80,28 +98,32 @@ const mergedRowHeight = (value, widths, minimum, fontSize = 10) => {
   return Math.min(409, Math.max(minimum, lines * fontSize * 1.4 + 10));
 };
 
-const setRowHeight = (row, widths, minimum = 28) => {
+const setRowHeight = (row, widths, minimum = 27.75, startColumn = 1) => {
   let lines = 1;
-  row.eachCell({ includeEmpty: true }, (cell, column) => {
+  let fontSize = 10;
+  widths.forEach((width, index) => {
+    const cell = row.getCell(startColumn + index);
     const text = String(cell.value ?? "");
-    const available = Math.max(8, (widths[column - 1] || 20) - 3);
+    const size = cell.font?.size || 10;
+    fontSize = Math.max(fontSize, size);
+    const available = Math.max(4, width - 3) * 10 / size;
     const estimated = text.split(/\r?\n/).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / available)), 0);
     lines = Math.max(lines, estimated);
   });
-  row.height = Math.min(409, Math.max(minimum, lines * 14 + 10));
+  row.height = Math.min(409, Math.max(minimum, lines * fontSize * 1.35 + 10.5));
 };
 
-const band = (sheet, rowNumber, label, columnCount, color = C.blueDark) => {
-  if (columnCount > 1) sheet.mergeCells(rowNumber, 1, rowNumber, columnCount);
+const band = (sheet, rowNumber, label, columnCount, startColumn = 1) => {
+  if (columnCount > 1) sheet.mergeCells(rowNumber, startColumn, rowNumber, startColumn + columnCount - 1);
   const row = sheet.getRow(rowNumber);
-  row.height = 25;
-  for (let column = 1; column <= columnCount; column += 1) {
+  row.height = 24.75;
+  for (let column = startColumn; column < startColumn + columnCount; column += 1) {
     const cell = row.getCell(column);
-    cell.fill = fill(color);
-    cell.font = { name: "Aptos", size: 10, bold: true, color: { argb: C.white } };
+    cell.fill = fill(C.blueLight);
+    cell.font = { name: "Aptos", size: 14, bold: true, color: { argb: C.blueDark } };
     cell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
   }
-  writeText(row.getCell(1), label);
+  writeText(row.getCell(startColumn), label);
 };
 
 const contextDescription = (context) => [
@@ -128,10 +150,12 @@ const workbookTitle = (generatedAt, context) => {
   return `Continuidad · ${part("year")}-${part("month")}-${part("day")} · ${context.frequency || "Análisis general"}`;
 };
 
-const initializeSheet = (workbook, { name, title, widths, generatedAt, context, description, tone = "blue" }) => {
+const initializeSheet = (workbook, { name, title = "", widths, description, tone = "blue", gutter = 0, titleHeight = 30 }) => {
   const accent = tone === "red" ? C.redDark : C.blueDark;
+  const startColumn = gutter ? 2 : 1;
+  const lastColumn = startColumn + widths.length - 1;
   const sheet = workbook.addWorksheet(name, {
-    properties: { defaultRowHeight: 24, tabColor: { argb: accent } },
+    properties: { defaultRowHeight: 27.75, tabColor: { argb: accent } },
     pageSetup: {
       paperSize: 9,
       orientation: widths.reduce((sum, width) => sum + width, 0) > 110 ? "landscape" : "portrait",
@@ -141,146 +165,158 @@ const initializeSheet = (workbook, { name, title, widths, generatedAt, context, 
       horizontalCentered: true,
       margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.15, footer: 0.15 },
     },
-    headerFooter: { oddFooter: "&LContinuidad académica&RPágina &P de &N" },
+    headerFooter: {
+      // Keep filter/import context available for printing without restoring
+      // the extra title rows removed in the user's compact reference.
+      oddHeader: description ? `&L${String(description).replace(/&/g, "&&").slice(0, 240)}` : "",
+      oddFooter: "&LContinuidad académica&RPágina &P de &N",
+    },
   });
-  sheet.columns = widths.map((width) => ({ width }));
-  sheet.mergeCells(1, 1, 1, widths.length);
-  const reportTitle = sheet.getCell(1, 1);
-  writeText(reportTitle, workbookTitle(generatedAt, context));
-  reportTitle.font = { name: "Aptos", size: 18, bold: true, color: { argb: accent } };
-  reportTitle.alignment = { vertical: "middle", wrapText: true };
-  reportTitle.border = { bottom: { style: "medium", color: { argb: tone === "red" ? C.red : C.blue } } };
-  sheet.getRow(1).height = mergedRowHeight(reportTitle.value, widths, 42, 18);
-  sheet.mergeCells(2, 1, 2, widths.length);
-  const titleCell = sheet.getCell(2, 1);
+  sheet.columns = [...(gutter ? [gutter] : []), ...widths].map((width) => ({ width }));
+  if (widths.length > 1) sheet.mergeCells(1, startColumn, 1, lastColumn);
+  const titleCell = sheet.getCell(1, startColumn);
   writeText(titleCell, title);
   titleCell.font = { name: "Aptos", size: 13, bold: true, color: { argb: accent } };
   titleCell.alignment = { vertical: "middle", wrapText: true };
-  sheet.getRow(2).height = mergedRowHeight(title, widths, 30, 13);
+  if (title) titleCell.fill = fill(C.paper);
+  sheet.getRow(1).height = title ? mergedRowHeight(title, widths, titleHeight, 13) : 9.75;
+  return sheet;
+};
+
+const generatedTimestamp = (generatedAt) => {
   const timestamp = new Intl.DateTimeFormat("es-VE", {
     timeZone: "America/Caracas", day: "2-digit", month: "2-digit", year: "numeric",
     hour: "2-digit", minute: "2-digit", hour12: false,
   }).format(generatedAt);
-  for (const [rowNumber, value] of [
-    [3, contextDescription(context)],
-    [4, `Generado: ${timestamp} · Hora de Caracas`],
-    [5, description || ""],
-  ]) {
-    sheet.mergeCells(rowNumber, 1, rowNumber, widths.length);
-    const cell = sheet.getCell(rowNumber, 1);
-    writeText(cell, value);
-    cell.font = { name: "Aptos", size: 10, color: { argb: C.muted } };
-    cell.alignment = { vertical: "middle", wrapText: true };
-    sheet.getRow(rowNumber).height = value ? mergedRowHeight(value, widths, rowNumber === 5 ? 31 : 22) : 10;
-  }
-  return sheet;
+  return `Generado: ${timestamp} · Hora de Caracas`;
 };
 
-const tableHeader = (sheet, rowNumber, headers, tone = "blue") => {
+const tableHeader = (sheet, rowNumber, headers, widths, tone = "blue", startColumn = 1) => {
   const row = sheet.getRow(rowNumber);
   headers.forEach((header, index) => {
-    const cell = row.getCell(index + 1);
+    const cell = row.getCell(startColumn + index);
     writeText(cell, header);
-    cell.fill = fill(tone === "red" ? C.redDark : C.blueDark);
+    cell.fill = fill(headerColor(tone, index, headers.length));
     cell.font = { name: "Aptos", size: 10, bold: true, color: { argb: C.white } };
     cell.alignment = { vertical: "middle", wrapText: true };
-    cell.border = { bottom: { style: "medium", color: { argb: C.red } } };
+    cell.border = { bottom: { style: "thin", color: { argb: tone === "red" ? C.red : C.blue } } };
   });
-  setRowHeight(row, sheet.columns.map((column) => column.width), 34);
+  setRowHeight(row, widths, 33.75, startColumn);
 };
 
-const styleDataRow = (row, widths, index, tone = "blue") => {
-  row.eachCell({ includeEmpty: true }, (cell) => {
+const styleDataRow = (row, widths, index, tone = "blue", startColumn = 1, minimum = 27.75) => {
+  widths.forEach((_, column) => {
+    const cell = row.getCell(startColumn + column);
     cell.font = { name: "Aptos", size: 10, color: { argb: C.ink } };
     cell.fill = fill(index % 2 ? (tone === "red" ? C.redLight : C.pastel) : C.white);
     cell.border = { bottom: { style: "hair", color: { argb: C.border } } };
     cell.alignment = { vertical: "middle", wrapText: true, ...(cell.alignment || {}) };
   });
-  setRowHeight(row, widths);
+  setRowHeight(row, widths, minimum, startColumn);
 };
 
-const finalizeTable = (sheet, headerRow, columnCount, dataCount) => {
+const finalizeTable = (sheet, headerRow, columnCount, dataCount, startColumn = 1) => {
   const lastRow = headerRow + dataCount;
-  sheet.autoFilter = { from: { row: headerRow, column: 1 }, to: { row: Math.max(headerRow, lastRow), column: columnCount } };
+  const lastColumn = startColumn + columnCount - 1;
+  sheet.autoFilter = { from: { row: headerRow, column: startColumn }, to: { row: Math.max(headerRow, lastRow), column: lastColumn } };
   sheet.views = [{ state: "frozen", ySplit: headerRow, xSplit: 0, showGridLines: false }];
   sheet.pageSetup.printTitlesRow = `1:${headerRow}`;
-  sheet.pageSetup.printArea = `A1:${sheet.getColumn(columnCount).letter}${lastRow}`;
+  sheet.pageSetup.printArea = `A1:${sheet.getColumn(lastColumn).letter}${lastRow}`;
 };
 
 const addIndicators = (workbook, rows, options) => {
-  const widths = [58, 20, 76];
+  const widths = [58, 19.86, 76];
+  const startColumn = 2;
   const sheet = initializeSheet(workbook, {
-    ...options, name: "Indicadores", title: "Indicadores de continuidad", widths,
-    description: "Indicadores generales del análisis. La lista exportada conserva sus filtros propios.",
+    ...options, name: "Indicadores", title: "Indicadores de continuidad", widths, gutter: 2.29,
   });
+  for (let row = 2; row <= 9; row += 1) {
+    for (let column = 2; column <= 4; column += 1) sheet.getCell(row, column).fill = fill(C.paper);
+  }
+  for (const [rowNumber, value] of [
+    [2, contextDescription(options.context)],
+    [3, generatedTimestamp(options.generatedAt)],
+  ]) {
+    sheet.mergeCells(rowNumber, 2, rowNumber, 4);
+    const cell = sheet.getCell(rowNumber, 2);
+    writeText(cell, value);
+    cell.font = { name: "Aptos", size: 10, color: { argb: C.muted } };
+    cell.alignment = { vertical: "middle", wrapText: true };
+    sheet.getRow(rowNumber).height = value ? mergedRowHeight(value, widths, 22.5) : 10;
+  }
   const summaryCards = [
     { source: "Total período anterior", label: "Estudiantes inscritos período anterior" },
     { source: "Total período nuevo", label: "Estudiantes inscritos período nuevo" },
     { source: "Total reinscritos", label: "Estudiantes reinscritos" },
     { source: "Total pérdida", label: "Estudiantes perdidos", loss: true },
   ];
-  band(sheet, 6, "RESUMEN DE MATRÍCULA Y CONTINUIDAD", widths.length);
+  band(sheet, 4, "RESUMEN DE MATRÍCULA Y CONTINUIDAD", widths.length, startColumn);
   summaryCards.forEach((card, index) => {
     const entry = rows.find((row) => [card.source, card.label].some((label) => normalizeLabel(row[0]) === normalizeLabel(label)));
-    const labelRow = index < 2 ? 7 : 9;
-    const firstColumn = index % 2 ? 3 : 1;
-    if (firstColumn === 1) {
-      sheet.mergeCells(labelRow, 1, labelRow, 2);
-      sheet.mergeCells(labelRow + 1, 1, labelRow + 1, 2);
-    }
+    const labelRow = index < 2 ? 5 : 7;
+    const firstColumn = index % 2 ? 4 : 2;
     const label = sheet.getCell(labelRow, firstColumn);
     writeText(label, card.label);
-    label.fill = fill(card.loss ? C.redLight : C.blueLight);
-    label.font = { name: "Aptos", size: 11, bold: true, color: { argb: card.loss ? C.redDark : C.blueDark } };
-    label.alignment = { vertical: "middle", wrapText: true, horizontal: "center" };
+    label.fill = fill(card.loss ? C.redDark : C.blueDark);
+    label.font = { name: "Aptos", size: 11, bold: true, color: { argb: C.white } };
+    label.alignment = { vertical: "middle", wrapText: true, horizontal: "left", indent: 1 };
     const value = sheet.getCell(labelRow + 1, firstColumn);
     if (entry) writeNumber(value, entry[1]);
     else writeText(value, "Sin dato");
     value.fill = fill(card.loss ? C.redLight : C.blueLight);
     value.font = { name: "Aptos", size: 23, bold: true, color: { argb: card.loss ? C.redDark : C.blueDark } };
-    value.alignment = { vertical: "middle", horizontal: "center" };
+    value.alignment = { vertical: "middle", horizontal: "right", indent: 1 };
   });
-  sheet.getRow(7).height = 32;
-  sheet.getRow(8).height = 40;
-  sheet.getRow(9).height = 32;
-  sheet.getRow(10).height = 40;
-  sheet.getRow(11).height = 12;
-  const headerRow = 12;
-  tableHeader(sheet, headerRow, ["Indicador", "Valor", "Detalle"]);
+  sheet.getRow(5).height = 27.75;
+  sheet.getRow(6).height = 37.5;
+  sheet.getRow(7).height = 27.75;
+  sheet.getRow(8).height = 37.5;
+  sheet.getRow(9).height = 12;
+  const headerRow = 10;
+  tableHeader(sheet, headerRow, ["Indicador", "Valor", "Detalle"], widths, "blue", startColumn);
   rows.forEach((values, index) => {
     const row = sheet.getRow(headerRow + index + 1);
     const isLoss = /fuga|perdid[ao]|desercion/.test(normalizeLabel(values[0]));
-    writeText(row.getCell(1), values[0]);
-    writeNumber(row.getCell(2), values[1], /densidad/.test(normalizeLabel(values[0])) ? DECIMAL_FORMAT : INTEGER_FORMAT);
+    writeText(row.getCell(2), values[0]);
+    writeNumber(row.getCell(3), values[1], /densidad/.test(normalizeLabel(values[0])) ? DECIMAL_FORMAT : INTEGER_FORMAT);
     if (typeof values[2] === "string" && /^[+-]?\d+(?:\.\d+)?\s*%$/.test(values[2].trim())) {
-      writePercentage(row.getCell(3), values[2]);
-    } else writeText(row.getCell(3), values[2]);
-    styleDataRow(row, widths, index, isLoss ? "red" : "blue");
+      writePercentage(row.getCell(4), values[2]);
+    } else writeText(row.getCell(4), values[2]);
+    styleDataRow(row, widths, index, isLoss ? "red" : "blue", startColumn);
+    row.getCell(2).font = { ...row.getCell(2).font, bold: true };
+    row.getCell(3).font = { ...row.getCell(3).font, bold: true };
     if (isLoss) {
-      row.getCell(2).font = { name: "Aptos", size: 10, bold: true, color: { argb: C.redDark } };
+      row.getCell(3).font = { ...row.getCell(3).font, color: { argb: C.redDark } };
     }
   });
-  finalizeTable(sheet, headerRow, widths.length, rows.length);
+  finalizeTable(sheet, headerRow, widths.length, rows.length, startColumn);
 };
 
-const addDataSheet = (workbook, { name, title, headers, rows, widths, numeric = [], percent = [], lossColumns = [], tone = "blue", ...options }) => {
-  const sheet = initializeSheet(workbook, { name, title, widths, tone, ...options });
-  const headerRow = 6;
-  tableHeader(sheet, headerRow, headers, tone);
+const addDataSheet = (workbook, { name, title, headers, rows, widths, numeric = [], percent = [], lossColumns = [], tone = "blue", gutter = 0, minimumRowHeight = 27.75, ...options }) => {
+  const startColumn = gutter ? 2 : 1;
+  const sheet = initializeSheet(workbook, { name, title, widths, tone, gutter, ...options });
+  const headerRow = TABLE_HEADER_ROW;
+  tableHeader(sheet, headerRow, headers, widths, tone, startColumn);
   rows.forEach((values, index) => {
     const row = sheet.getRow(headerRow + index + 1);
     headers.forEach((_, column) => {
-      const cell = row.getCell(column + 1);
+      const cell = row.getCell(startColumn + column);
       if (percent.includes(column)) writePercentage(cell, values[column]);
       else if (numeric.includes(column)) writeNumber(cell, values[column]);
       else writeText(cell, values[column]);
     });
-    styleDataRow(row, widths, index, tone);
+    styleDataRow(row, widths, index, tone, startColumn, minimumRowHeight);
     lossColumns.forEach((column) => {
-      row.getCell(column + 1).font = { name: "Aptos", size: 10, bold: true, color: { argb: C.redDark } };
+      row.getCell(startColumn + column).font = { name: "Aptos", size: 10, bold: true, color: { argb: C.redDark } };
     });
+    if (name === "Fuga por nivel") {
+      row.getCell(startColumn).font = { name: "Aptos", size: 12, bold: true, color: { argb: C.ink } };
+      row.getCell(startColumn + 1).font = { name: "Aptos", size: 13, bold: true, color: { argb: C.redDark } };
+      row.getCell(startColumn + 1).alignment = { vertical: "middle", horizontal: "left", wrapText: true };
+      setRowHeight(row, widths, minimumRowHeight, startColumn);
+    }
   });
-  finalizeTable(sheet, headerRow, headers.length, rows.length);
+  finalizeTable(sheet, headerRow, headers.length, rows.length, startColumn);
   return sheet;
 };
 
@@ -290,9 +326,11 @@ const listColumnWidth = (header) => {
   if (/motivo/.test(label)) return 36;
   if (/estudiante|nombre/.test(label)) return 34;
   if (/email|correo/.test(label)) return 33;
-  if (/frecuencia|horario|cambio/.test(label)) return 29;
-  if (/estatus|estado/.test(label)) return 23;
-  if (/categoria/.test(label)) return 21;
+  if (/frecuencia|cambio/.test(label)) return 29;
+  if (/horario/.test(label)) return 19.14;
+  if (/estatus|estado/.test(label)) return 18;
+  if (/categoria/.test(label)) return 12.71;
+  if (/nivel/.test(label)) return 8.57;
   if (/cedula|telefono/.test(label)) return 19;
   return Math.max(16, Math.min(30, String(header).length + 4));
 };
@@ -306,7 +344,7 @@ const addCrmValidation = (workbook, sheet, statusColumn, rowCount) => {
   // comma-separated formula would silently split that label into two states.
   workbook.definedNames.add(`'Opciones CRM'!$A$2:$A$${CRM_STATUSES.length + 1}`, "ESTADOS_CRM");
   for (let index = 0; index < rowCount; index += 1) {
-    sheet.getCell(index + 7, statusColumn + 1).dataValidation = {
+    sheet.getCell(index + TABLE_HEADER_ROW + 1, statusColumn + 1).dataValidation = {
       type: "list", allowBlank: true,
       formulae: ["ESTADOS_CRM"],
       errorStyle: "stop", showErrorMessage: true,
@@ -340,22 +378,22 @@ export async function buildContinuityWorkbook({
   if (scope !== "list") {
     addIndicators(workbook, indicatorRows, options);
     addDataSheet(workbook, {
-      ...options, name: "Fuga por nivel", title: "Fuga por nivel", headers: ["Nivel", "Pérdidas"],
-      rows: dropoutLevelRows, widths: [34, 30], numeric: [1], tone: "red", lossColumns: [1],
+      ...options, name: "Fuga por nivel", headers: ["Nivel", "Pérdidas"],
+      rows: dropoutLevelRows, widths: [8.57, 30], gutter: 3.43, numeric: [1], tone: "red", lossColumns: [1],
     });
     addDataSheet(workbook, {
-      ...options, name: "Fuga por horario", title: "Fuga por horario",
+      ...options, name: "Fuga por horario",
       headers: ["Horario", "Debían continuar", "Pérdidas", "Reinscritos", "Tasa de fuga"],
-      rows: dropoutScheduleRows, widths: [32, 24, 18, 20, 21], numeric: [1, 2, 3], percent: [4], tone: "red", lossColumns: [2, 4],
+      rows: dropoutScheduleRows, widths: [32, 24, 18, 20, 21], gutter: 2.57, numeric: [1, 2, 3], percent: [4], tone: "red", lossColumns: [2, 4],
     });
     addDataSheet(workbook, {
-      ...options, name: "Fuga por frecuencia", title: "Fuga por frecuencia",
+      ...options, name: "Fuga por frecuencia",
       headers: ["Frecuencia", "Debían continuar", "Pérdidas", "Reinscritos", "Tasa de fuga"],
-      rows: dropoutFrequencyRows, widths: [32, 24, 18, 20, 21], numeric: [1, 2, 3], percent: [4], tone: "red", lossColumns: [2, 4],
+      rows: dropoutFrequencyRows, widths: [32, 24, 18, 20, 21], gutter: 0.86, numeric: [1, 2, 3], percent: [4], tone: "red", lossColumns: [2, 4], minimumRowHeight: 37.5,
     });
     addDataSheet(workbook, {
-      ...options, name: "Calidad de datos", title: "Control de calidad de los datos",
-      headers: ["Nº", "Control de calidad"], rows: qualityRows, widths: [23, 100], numeric: [0],
+      ...options, name: "Calidad de datos",
+      headers: ["Nº", "Control de calidad"], rows: qualityRows, widths: [6, 100], numeric: [0],
     });
   }
 
@@ -370,7 +408,7 @@ export async function buildContinuityWorkbook({
     if (statusColumn >= 0) description += "\nAl importar, las celdas vacías conservan el seguimiento existente.";
     const sheet = addDataSheet(workbook, {
       ...options, name: "Lista actual", title: list.title || "Lista actual", headers, rows,
-      widths: headers.map(listColumnWidth), description,
+      widths: headers.map(listColumnWidth), description, minimumRowHeight: 37.5,
     });
     if (statusColumn >= 0) addCrmValidation(workbook, sheet, statusColumn, rows.length);
   }

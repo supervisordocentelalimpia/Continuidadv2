@@ -14,7 +14,13 @@ const downloaded = async (page, button, artifactName) => {
   return { download, buffer: await readFile(await download.path()) };
 };
 
-const rowsOf = (workbook, sheet) => XLSX.utils.sheet_to_json(workbook.Sheets[sheet], { header: 1, defval: "" });
+const rowsOf = (workbook, sheet) => {
+  const worksheet = workbook.Sheets[sheet];
+  const range = XLSX.utils.decode_range(worksheet["!ref"] || "A1");
+  // Keep physical column positions even when a blank gutter is outside !ref.
+  range.s = { r: 0, c: 0 };
+  return XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "", range });
+};
 
 test("PDFs reales, métricas, listas, Excel con estilos y retorno del CRM", async ({ page }) => {
   const errors = [];
@@ -37,7 +43,7 @@ test("PDFs reales, métricas, listas, Excel con estilos y retorno del CRM", asyn
   expect(book.Workbook.Sheets.filter((sheet) => !sheet.Hidden).map((sheet) => sheet.name)).toEqual([
     "Indicadores", "Fuga por nivel", "Fuga por horario", "Fuga por frecuencia", "Calidad de datos", "Lista actual",
   ]);
-  const indicators = rowsOf(book, "Indicadores");
+  const indicators = rowsOf(book, "Indicadores").map((row) => row.slice(1));
   for (const [label, expected] of [
     ["Estudiantes inscritos período anterior", 5], ["Estudiantes inscritos período nuevo", 4],
     ["Estudiantes del período anterior que debían continuar", 4],
@@ -47,7 +53,7 @@ test("PDFs reales, métricas, listas, Excel con estilos y retorno del CRM", asyn
   ]) {
     expect(indicators.find((row) => row[0] === label && typeof row[1] === "number")?.[1], label).toBe(expected);
   }
-  const frequencyRows = rowsOf(book, "Fuga por frecuencia");
+  const frequencyRows = rowsOf(book, "Fuga por frecuencia").map((row) => row.slice(1));
   const tuesdayThursday = frequencyRows.find((row) => row[0] === "MARTES Y JUEVES");
   expect(tuesdayThursday.slice(1, 4)).toEqual([3, 1, 2]);
   expect(tuesdayThursday[4]).toBeCloseTo(0.333);
@@ -55,15 +61,18 @@ test("PDFs reales, métricas, listas, Excel con estilos y retorno del CRM", asyn
 
   const styled = new ExcelJS.Workbook();
   await styled.xlsx.load(buffer);
-  expect(styled.getWorksheet("Indicadores").getCell("A1").font.color.argb).toBe("FF09458A");
+  expect(styled.getWorksheet("Indicadores").getCell("B1").font.color.argb).toBe("FF273591");
   expect(styled.getWorksheet("Lista actual").views[0].state).toBe("frozen");
   expect(styled.getWorksheet("Lista actual").autoFilter).toBeTruthy();
   const expectedHeaders = ["Nombre completo", "Cédula", "Categoría", "Nivel", "Frecuencia", "Horario", "Email", "Teléfono", "Estado CRM", "Observaciones"];
-  expect(styled.getWorksheet("Lista actual").getRow(6).values.slice(1)).toEqual(expectedHeaders);
+  expect(styled.getWorksheet("Lista actual").getRow(2).values.slice(1)).toEqual(expectedHeaders);
   expect(await page.locator("thead th").allTextContents()).toEqual(expectedHeaders);
-  expect(styled.getWorksheet("Indicadores").getRow(12).values.slice(1)).toEqual(["Indicador", "Valor", "Detalle"]);
-  expect(styled.getWorksheet("Indicadores").columnCount).toBe(3);
-  expect(styled.getWorksheet("Lista actual").getCell("I7").dataValidation.formulae).toEqual(["ESTADOS_CRM"]);
+  expect(styled.getWorksheet("Indicadores").getRow(10).values.slice(2)).toEqual(["Indicador", "Valor", "Detalle"]);
+  expect(styled.getWorksheet("Indicadores").columnCount).toBe(4);
+  expect(styled.getWorksheet("Lista actual").columns.map((column) => column.width)).toEqual([34, 19, 12.71, 8.57, 29, 19.14, 33, 19, 18, 62]);
+  for (const cell of ["I3", "I4"]) {
+    expect(styled.getWorksheet("Lista actual").getCell(cell).dataValidation.formulae).toEqual(["ESTADOS_CRM"]);
+  }
   expect(styled.getWorksheet("Opciones CRM").state).toBe("hidden");
   expect(styled.definedNames.getRanges("ESTADOS_CRM").ranges).toEqual([`'Opciones CRM'!$A$2:$A$${CRM_STATUSES.length + 1}`]);
   expect(CRM_STATUSES.map((_, index) => styled.getWorksheet("Opciones CRM").getCell(index + 2, 1).value)).toEqual(CRM_STATUSES);

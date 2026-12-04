@@ -2,6 +2,18 @@
 
 Fecha: 4 de diciembre de 2026. Base comparada: `7d103c2d17151ee3f5a2af589fb2f24e0a07a5f5`.
 
+## Revisión visual posterior: American Spaces
+
+Sobre la versión publicada `3099c0a`, se aplicaron los colores de la columna «HEX de la guía» suministrada por el usuario: azul `#273591`, azul claro `#557DBF`, rojo `#CB1334` y acento rojo `#D11947`. Los fondos claros y el extremo azul `#4C6FB6` son tonos derivados para la jerarquía visual y el contraste. No se modificaron las fórmulas ni las reglas de continuidad.
+
+Se revisó de solo lectura el Excel ajustado por el usuario para reproducir los anchos de todas sus columnas, márgenes y posición de los encabezados. Indicadores usa B:D y fila 10; la lista y los detalles usan fila 2. La lista conserva alturas base de 37,5 puntos y el detalle general de 27,75; el texto extenso puede ampliar la fila. Los números grandes del resumen disponen de 37,5 puntos para evitar recortes. Se mantuvieron los siete estados CRM, el catálogo oculto y su validación desde la primera hasta la última fila exportada.
+
+En la página se cambiaron únicamente las barras de «Volumen de Deserción por Nivel» a rojo y el degradado del encabezado de la tabla a los azules elegidos. La salida de Calidad de datos deja vacía la columna Nº cuando no hay advertencias y conserva el mensaje explicativo completo.
+
+Las pruebas existentes se adaptaron a las coordenadas del formato compacto y conservaron sus comprobaciones de datos, exportación e importación. La validación local de esta revisión aprobó 77 pruebas unitarias, compilación y 7 pruebas de navegador con datos ficticios. El despliegue vuelve a ejecutar esas validaciones antes de publicar el mismo artefacto.
+
+Las secciones siguientes documentan la actualización funcional anterior.
+
 ## Resultado local
 
 `npm run check` terminó correctamente con Node 24.22.3: **77 pruebas unitarias, compilación de producción y 7 pruebas de navegador**. La instalación limpia con `npm ci` también se verificó en una copia temporal.

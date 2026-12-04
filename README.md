@@ -34,12 +34,14 @@ La descarga respeta la selección **Indicadores + lista de estudiantes**, **Solo
 
 El libro incluye, según la selección:
 
-- **Indicadores:** resumen de estudiantes inscritos en ambos períodos, reinscritos y perdidos; tabla de Indicador, Valor y Detalle, sin columna Área. Los colores azul, rojo y fondos suaves siguen el diseño del reporte HTML.
+- **Indicadores:** resumen de estudiantes inscritos en ambos períodos, reinscritos y perdidos; tabla de Indicador, Valor y Detalle, sin columna Área. Usa la paleta American Spaces suministrada para el proyecto, con azules, rojos y fondos claros derivados.
 - **Fuga por nivel, horario y frecuencia:** desglose con valores numéricos y porcentajes editables; énfasis rojo en las pérdidas y tasas de fuga.
 - **Calidad de datos:** advertencias del análisis.
 - **Lista actual:** estudiantes de la vista seleccionada y, cuando corresponde, campos del CRM.
 
-El nombre del archivo incluye la fecha de Caracas y su frecuencia. Si contiene varias, indica `Varias_frecuencias`; el encabezado detalla cuáles. La lista conserva sus filtros y los indicadores abarcan todo el análisis.
+El nombre del archivo incluye la fecha de Caracas y su frecuencia. Si contiene varias, indica `Varias_frecuencias`; el contexto de Indicadores detalla cuáles. La lista conserva sus filtros y los indicadores abarcan todo el análisis.
+
+La distribución y los anchos siguen el Excel de referencia: Indicadores en B:D, con encabezado en la fila 10; las tablas de detalle y la lista tienen el encabezado en la fila 2. La lista usa filas de al menos 37,5 puntos y amplía su altura cuando el texto lo requiere. Los encabezados usan tonos progresivos en rellenos sólidos para facilitar su lectura en distintos editores de hojas de cálculo. El contexto de filtros de la lista también queda disponible en su encabezado de impresión.
 
 Los encabezados incluyen filtros y quedan inmovilizados. Las cédulas y teléfonos se guardan como texto para conservar ceros iniciales y prefijos. Los porcentajes se guardan como valores numéricos con formato de porcentaje.
 

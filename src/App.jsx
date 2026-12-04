@@ -3710,7 +3710,7 @@ const DashboardContinuidad = () => {
     ) {
       return [
         [
-          "Sin advertencias",
+          "",
           "La validación no reportó advertencias.",
         ],
       ];
@@ -6619,7 +6619,7 @@ const DashboardContinuidad = () => {
 
                 <Bar
                   dataKey="count"
-                  fill="#3b82f6"
+                  fill="#CB1334"
                   name="Estudiantes"
                   radius={[
                     4,
@@ -7075,7 +7075,7 @@ const DashboardContinuidad = () => {
         <div className="overflow-x-auto">
 
           <table className="w-full text-left whitespace-nowrap">
-            <thead style={{ background: "linear-gradient(110deg, #09458A, #155EA8)" }}>
+            <thead style={{ background: "linear-gradient(110deg, #273591, #4C6FB6)" }}>
               <tr className="text-xs uppercase text-white">
                 {listColumns.map((column) => <th key={column.label} scope="col" className="p-4">{column.label}</th>)}
               </tr>
