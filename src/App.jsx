@@ -7098,7 +7098,7 @@ const DashboardContinuidad = () => {
                             disabled={exportBusy === "crm"}
                             value={status}
                             onChange={(event) => updateCrmStatus(student, event.target.value)}
-                            className={`max-w-64 rounded-lg border px-3 py-2 text-xs font-semibold ${getCrmStatusColor(status)}`}
+                            className={`w-80 max-w-96 rounded-lg border px-3 py-2 text-xs font-semibold ${getCrmStatusColor(status)}`}
                           >
                             <CrmStatusOptions value={status} />
                           </select>

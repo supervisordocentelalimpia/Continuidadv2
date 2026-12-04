@@ -33,7 +33,7 @@ Se compararon la interfaz original y la nueva con las mismas entradas ficticias 
 
 ## Carga inicial
 
-El archivo JavaScript inicial del build pasó de **6.102.636 bytes** a **787.493 bytes**, una reducción aproximada del **87 %**, sin compresión. Las bibliotecas de PDF, Word y Excel y los recursos de reportes se descargan al abrir esas funciones.
+El archivo JavaScript inicial del build pasó de **6.102.636 bytes** a **787.498 bytes**, una reducción aproximada del **87 %**, sin compresión. Las bibliotecas de PDF, Word y Excel y los recursos de reportes se descargan al abrir esas funciones.
 
 Esta medición compara el tamaño de los archivos generados; no representa una medición de segundos de carga en la conexión del usuario. Los recursos de reportes siguen siendo grandes y se cargan al necesitarlos.
 
